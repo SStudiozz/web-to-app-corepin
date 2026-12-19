@@ -61,20 +61,21 @@ def patch_ui():
                             checked = config.enableNativeBridge,
                             onCheckedChange = { onConfigChange(config.copy(enableNativeBridge = it)) }
                         )"""
+    # SpecialAdvancedRow requires a trailing content lambda
     extra = """SpecialAdvancedRow(
                             title = "Performance core pin",
                             subtitle = "Pin heavy native work to big cores (JNI). JS: Android.scanCores / autoPinHeavy".ifDescriptionsShown(),
                             icon = Icons.Outlined.Memory,
                             checked = config.enableCorePinning,
                             onCheckedChange = { onConfigChange(config.copy(enableCorePinning = it)) }
-                        )
+                        ) { }
                         SpecialAdvancedRow(
                             title = "Hardware acceleration",
                             subtitle = "GPU composition for the app shell (exported APK + preview)".ifDescriptionsShown(),
                             icon = Icons.Outlined.Speed,
                             checked = config.hardwareAcceleration,
                             onCheckedChange = { onConfigChange(config.copy(hardwareAcceleration = it)) }
-                        )
+                        ) { }
                         """
     if "enableCorePinning" in t:
         print("UI already patched")
@@ -85,9 +86,6 @@ def patch_ui():
     print("UI toggles")
 
 def patch_shell_activity():
-    """Shell compiles a generated ShellActivity without app-only packages.
-    Do not reference enableCorePinning/corepin here — WebViewActivity + app cover the builder.
-    """
     print("ShellActivity: skip corepin inject (shell runtime classpath)")
 
 def patch_webview_activity():
@@ -120,7 +118,6 @@ def patch_webview_activity():
     print("WebViewActivity")
 
 def force_ha(manifest: Path):
-    """Add hardwareAccelerated=true without breaking self-closing tags or activity-alias."""
     t = manifest.read_text()
     app_i = t.find("<application")
     if app_i >= 0 and 'android:hardwareAccelerated="true"' not in t[app_i:app_i + 500]:
