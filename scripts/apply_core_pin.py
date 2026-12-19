@@ -134,16 +134,29 @@ def patch_webview_activity():
     print("WebViewActivity")
 
 def force_ha(manifest: Path):
+    """Add hardwareAccelerated=true without breaking self-closing tags or activity-alias."""
     t = manifest.read_text()
+    # application
     app_i = t.find("<application")
     if app_i >= 0 and 'android:hardwareAccelerated="true"' not in t[app_i:app_i + 500]:
         t = t.replace("<application", '<application\n        android:hardwareAccelerated="true"', 1)
+
     def act_sub(m):
         block = m.group(0)
         if "hardwareAccelerated" in block:
             return block
-        return block[:-1] + ' android:hardwareAccelerated="true">'
-    t2 = re.sub(r"<activity\b[^>]*>", act_sub, t)
+        # Self-closing: <activity ... />
+        stripped = block.rstrip()
+        if stripped.endswith("/>"):
+            inner = stripped[:-2].rstrip()
+            return inner + ' android:hardwareAccelerated="true" />'
+        # Normal open tag: <activity ...>
+        if stripped.endswith(">"):
+            return stripped[:-1] + ' android:hardwareAccelerated="true">'
+        return block
+
+    # Only real <activity ...>, not <activity-alias
+    t2 = re.sub(r"<activity(?!-)\b[^>]*>", act_sub, t)
     manifest.write_text(t2)
     print("HA", manifest.relative_to(ROOT))
 
