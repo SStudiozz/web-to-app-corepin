@@ -85,24 +85,10 @@ def patch_ui():
     print("UI toggles")
 
 def patch_shell_activity():
-    p = ROOT / "app/src/main/java/com/webtoapp/ui/shell/ShellActivity.kt"
-    t = p.read_text()
-    if "CrCorePinBridge" in t:
-        print("ShellActivity already patched")
-        return
-    old = """wv.addJavascriptInterface(nativeBridge, com.webtoapp.core.webview.NativeBridge.JS_INTERFACE_NAME)
-                            nativeBridge.installDirectoryHelper(wv)"""
-    new = """wv.addJavascriptInterface(nativeBridge, com.webtoapp.core.webview.NativeBridge.JS_INTERFACE_NAME)
-                            if (config.webViewConfig.enableCorePinning) {
-                                val corePin = com.webtoapp.core.corepin.CrCorePinBridge()
-                                wv.addJavascriptInterface(corePin, com.webtoapp.core.corepin.CrCorePinBridge.JS_INTERFACE_NAME)
-                                try { corePin.autoPinHeavy() } catch (_: Throwable) {}
-                            }
-                            nativeBridge.installDirectoryHelper(wv)"""
-    if old not in t:
-        raise SystemExit("ShellActivity register site not found")
-    p.write_text(t.replace(old, new, 1))
-    print("ShellActivity")
+    """Shell compiles a generated ShellActivity without app-only packages.
+    Do not reference enableCorePinning/corepin here — WebViewActivity + app cover the builder.
+    """
+    print("ShellActivity: skip corepin inject (shell runtime classpath)")
 
 def patch_webview_activity():
     p = ROOT / "app/src/main/java/com/webtoapp/ui/webview/WebViewActivity.kt"
@@ -136,7 +122,6 @@ def patch_webview_activity():
 def force_ha(manifest: Path):
     """Add hardwareAccelerated=true without breaking self-closing tags or activity-alias."""
     t = manifest.read_text()
-    # application
     app_i = t.find("<application")
     if app_i >= 0 and 'android:hardwareAccelerated="true"' not in t[app_i:app_i + 500]:
         t = t.replace("<application", '<application\n        android:hardwareAccelerated="true"', 1)
@@ -145,17 +130,14 @@ def force_ha(manifest: Path):
         block = m.group(0)
         if "hardwareAccelerated" in block:
             return block
-        # Self-closing: <activity ... />
         stripped = block.rstrip()
         if stripped.endswith("/>"):
             inner = stripped[:-2].rstrip()
             return inner + ' android:hardwareAccelerated="true" />'
-        # Normal open tag: <activity ...>
         if stripped.endswith(">"):
             return stripped[:-1] + ' android:hardwareAccelerated="true">'
         return block
 
-    # Only real <activity ...>, not <activity-alias
     t2 = re.sub(r"<activity(?!-)\b[^>]*>", act_sub, t)
     manifest.write_text(t2)
     print("HA", manifest.relative_to(ROOT))
