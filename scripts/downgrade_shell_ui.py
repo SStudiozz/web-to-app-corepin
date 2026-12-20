@@ -95,22 +95,22 @@ for p in files:
         t = t.replace("labelSmall = labelSmall.scaledBy(factor, family),\n    )", "labelSmall = labelSmall.scaledBy(factor, family)\n    )")
     # Compatibility shims for APIs added after Material3 1.3.x.
     if p.name == "WtaButton.kt":
-        t = re.sub(r"(?m)^    val buttonShapes = .*?\\n\\n", "", t)
+        t = re.sub(r"(?m)^    val buttonShapes = .*?\n\n", "", t)
         t = t.replace("shapes = buttonShapes,", "shape = shape ?: MaterialTheme.shapes.small,")
         t = t.replace("shapes = IconButtonDefaults.shapes(),", "shape = MaterialTheme.shapes.small,")
     elif p.name == "WtaControls.kt":
-        t = t.replace("            horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterHorizontally),\\n", "")
-        t = t.replace("            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),\\n", "")
+        t = t.replace("            horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterHorizontally),\n", "")
+        t = t.replace("            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),\n", "")
         t = t.replace("MaterialTheme.motionScheme.fastEffectsSpec()", "WtaMotion.fastEffectsSpec()")
         t = t.replace("val motion = MaterialTheme.motionScheme", "")
         t = t.replace("motion.fastEffectsSpec()", "WtaMotion.fastEffectsSpec()")
     elif p.name == "WtaFeedback.kt":
-        t = t.replace("    val motion = MaterialTheme.motionScheme\\n", "")
+        t = t.replace("    val motion = MaterialTheme.motionScheme\n", "")
         t = t.replace("remember(input, motion,", "remember(input,")
         t = t.replace("motion.fastEffectsSpec(), motion.defaultEffectsSpec()", "WtaMotion.fastEffectsSpec(), WtaMotion.defaultSpatialSpec()")
     elif p.name == "WtaDisplay.kt":
         t = t.replace("LoadingIndicator(", "CircularProgressIndicator(")
-        t = t.replace("import androidx.compose.material3.LoadingIndicator\\n", "import androidx.compose.material3.CircularProgressIndicator\\n")
+        t = t.replace("import androidx.compose.material3.LoadingIndicator\n", "import androidx.compose.material3.CircularProgressIndicator\n")
     elif p.name == "WtaMenu.kt":
         t = """package com.webtoapp.ui.design
 
@@ -178,19 +178,19 @@ fun WtaDropdownMenuItem(
 }
 """
     elif p.name == "WtaTransitions.kt":
-        t = t.replace("        val scheme = MaterialTheme.motionScheme\\n", "")
+        t = t.replace("        val scheme = MaterialTheme.motionScheme\n", "")
         t = t.replace("scheme.defaultSpatialSpec()", "WtaMotion.defaultSpatialSpec()")
         t = t.replace("scheme.fastSpatialSpec()", "WtaMotion.fastSpatialSpec()")
         t = t.replace("scheme.fastEffectsSpec()", "WtaMotion.fastEffectsSpec()")
     elif p.name == "Typography.kt":
         # Material3 1.3 Typography.copy has only the standard 15 style parameters.
-        t = re.sub(r"(?m)^        (?:display|headline|title|body|label)(?:Large|Medium|Small)Emphasized = .*?,\\n", "", t)
+        t = re.sub(r"(?m)^        (?:display|headline|title|body|label)(?:Large|Medium|Small)Emphasized = .*?,\n", "", t)
     # Add the compatibility typography extension import wherever an emphasized style is referenced.
-    if p.name != "Typography.kt" and re.search(r"typography\\.[A-Za-z]+Emphasized", t):
+    if p.name != "Typography.kt" and re.search(r"typography\.[A-Za-z]+Emphasized", t):
         if "import com.webtoapp.ui.theme.*" not in t and "package com.webtoapp.ui.theme" not in t:
-            t = t.replace("\\n\\n", "\\n\\nimport com.webtoapp.ui.theme.*\\n", 1)
+            t = t.replace("\n\n", "\n\nimport com.webtoapp.ui.theme.*\n", 1)
     if "WtaMotion." in t and "package com.webtoapp.ui.design" not in t and "import com.webtoapp.ui.design.WtaMotion" not in t:
-        t = t.replace("\\n\\n", "\\n\\nimport com.webtoapp.ui.design.WtaMotion\\n", 1)
+        t = t.replace("\n\n", "\n\nimport com.webtoapp.ui.design.WtaMotion\n", 1)
     # Drop APIs introduced with Material3 Expressive.
     t = re.sub(r"(?m)^import androidx\.compose\.material3\.ExperimentalMaterial3ExpressiveApi\s*\n", "", t)
     t = re.sub(r"(?m)^@OptIn\(ExperimentalMaterial3ExpressiveApi::class\)\s*\n", "", t)
