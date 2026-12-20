@@ -331,6 +331,20 @@ def patch_minsdk():
     p.write_text(t)
     print("export minSdk choices/default 21")
 
+
+def patch_shell_ui_gradle():
+    p = ROOT / "shell/build.gradle.kts"
+    t = p.read_text()
+    task = """\nval downgradeShellUiForMaterial3Compat by tasks.registering(Exec::class) {\n    description = \"Downgrades generated shell UI sources to the API-compatible Material3 1.3.x surface.\"\n    group = \"build\"\n    dependsOn(syncShellRuntimeSources)\n    workingDir = rootProject.projectDir\n    commandLine(\"python3\", \"scripts/downgrade_shell_ui.py\", layout.buildDirectory.dir(\"generated/shellRuntimeSrc\").get().asFile.absolutePath)\n}\ntasks.named(\"preBuild\") { dependsOn(downgradeShellUiForMaterial3Compat) }\n"""
+    # Insert the generated-source compatibility task once, after runtime sync tasks exist.
+    if "downgradeShellUiForMaterial3Compat" not in t:
+        t = t.rstrip() + "\n" + task + "\n"
+        p.write_text(t)
+        print("shell-only Material3 UI compatibility task")
+    helper = ROOT / "scripts/downgrade_shell_ui.py"
+    if not helper.exists():
+        raise SystemExit("shell UI compatibility helper was not copied into scripts/")
+
 def patch_webview_activity():
     p = ROOT / "app/src/main/java/com/webtoapp/ui/webview/WebViewActivity.kt"
     t = p.read_text()
@@ -381,6 +395,7 @@ def main():
     patch_mapper()
     patch_permissions()
     patch_minsdk()
+    patch_shell_ui_gradle()
     patch_webview_activity()
     for rel in ("shell/src/main/AndroidManifest.xml", "app/src/main/AndroidManifest.xml"):
         force_ha(ROOT / rel)
