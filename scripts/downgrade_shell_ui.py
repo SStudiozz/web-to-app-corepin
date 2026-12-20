@@ -47,8 +47,7 @@ object WtaMotion {
         if (durationScale == 0f) snap() else spring(dampingRatio = 0.68f, stiffness = 420f / (durationScale * durationScale))
 
     private fun <T> timed(duration: Int, delay: Int, easing: Easing): TweenSpec<T> =
-        if (durationScale == 0f) snap() as TweenSpec<T>
-        else tween((duration * durationScale).toInt(), (delay * durationScale).toInt(), easing)
+        tween((duration * durationScale).toInt(), (delay * durationScale).toInt(), easing)
 
     fun <T> standardTween(durationMillis: Int = DurationMedium, delayMillis: Int = 0): FiniteAnimationSpec<T> =
         if (durationScale == 0f) snap() else timed(durationMillis, delayMillis, StandardEasing)
