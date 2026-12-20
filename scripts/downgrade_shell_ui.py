@@ -111,7 +111,6 @@ for p in files:
         t = t.replace("MaterialTheme.motionScheme.fastEffectsSpec()", "WtaMotion.fastEffectsSpec()")
         t = t.replace("val motion = MaterialTheme.motionScheme", "")
         t = t.replace("motion.fastEffectsSpec()", "WtaMotion.fastEffectsSpec()")
-    t = re.sub(r"\bmotion\.(defaultSpatialSpec|fastSpatialSpec|slowSpatialSpec|defaultEffectsSpec|fastEffectsSpec|slowEffectsSpec)\s*\(\)", r"WtaMotion.\1()", t)
     elif p.name == "WtaFeedback.kt":
         t = t.replace("    val motion = MaterialTheme.motionScheme\n", "")
         t = t.replace("remember(input, motion,", "remember(input,")
@@ -185,6 +184,7 @@ fun WtaDropdownMenuItem(
     )
 }
 """
+    t = re.sub(r"\bmotion\.(defaultSpatialSpec|fastSpatialSpec|slowSpatialSpec|defaultEffectsSpec|fastEffectsSpec|slowEffectsSpec)\s*\(\)", r"WtaMotion.\1()", t)
     elif p.name == "WtaTransitions.kt":
         t = t.replace("        val scheme = MaterialTheme.motionScheme\n", "")
         t = t.replace("scheme.defaultSpatialSpec()", "WtaMotion.defaultSpatialSpec()")
