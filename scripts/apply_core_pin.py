@@ -273,6 +273,16 @@ def patch_minsdk():
     elif not re.search(r"defaultConfig\s*\{.*?\bminSdk\s*=\s*21\b", shell_text, re.S):
         raise SystemExit("shell defaultConfig minSdk 23/21 not found; refusing manifest-only downgrade")
 
+    # Compose Material3 1.5.0-alpha17 raised minSdk to 23. Use the April 2025
+    # Compose BOM line, which maps Material3 to 1.3.2 (API-21 compatible).
+    compose_bom_new = "androidx.compose:compose-bom:2026.06.01"
+    compose_bom_api21 = "androidx.compose:compose-bom:2025.04.01"
+    if compose_bom_new in shell_text:
+        shell_text = shell_text.replace(compose_bom_new, compose_bom_api21, 1)
+        print("export shell Compose BOM 2025.04.01 (Material3 1.3.2)")
+    elif compose_bom_api21 not in shell_text:
+        raise SystemExit("shell Compose BOM 2026.06.01/2025.04.01 not found; refusing unverified downgrade")
+
     # Cronet 143 requires API 23. Pin the exported shell to the known API-21
     # compatible Cronet 113 line; leave the builder app dependency untouched.
     cronet_143 = "org.chromium.net:cronet-embedded:143.7445.0"
