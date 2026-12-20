@@ -1,9 +1,283 @@
 #!/usr/bin/env python3
-"""Join script_parts and execute the full apply patch."""
+"""Patch WebToApp v3.1.1: core-pin, v2.7.7 perf options, free permissions, minSdk 21."""
+from __future__ import annotations
+import re, shutil, sys
 from pathlib import Path
-import sys
-here = Path(__file__).resolve().parent
-parts = sorted(here.joinpath("script_parts").glob("part*.txt"), key=lambda p: int(p.stem.replace("part","")))
-code = "".join(p.read_text() for p in parts)
-ns = {"__name__": "__main__", "__file__": str(here / "apply_core_pin_full.py")}
-exec(compile(code, "apply_core_pin_full.py", "exec"), ns)
+
+HERE = Path(__file__).resolve().parent.parent
+PATCH = HERE / "patch_files"
+ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
+
+def copy_new_files():
+    if not PATCH.exists():
+        return
+    for src in PATCH.rglob("*"):
+        if src.is_dir():
+            continue
+        dst = ROOT / src.relative_to(PATCH)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        print("copy", src.relative_to(PATCH))
+
+def patch_cmake():
+    p = ROOT / "app/src/main/cpp/CMakeLists.txt"
+    t = p.read_text()
+    if "cr_core_pin" in t:
+        return
+    p.write_text(t.rstrip() + """
+
+add_library(cr_core_pin SHARED core_pin.cpp)
+target_compile_options(cr_core_pin PRIVATE -O3 -DNDEBUG)
+target_link_libraries(cr_core_pin ${log-lib})
+""")
+    print("cmake")
+
+def patch_models():
+    p = ROOT / "app/src/main/java/com/webtoapp/data/model/WebApp.kt"
+    t = p.read_text()
+    if "enableCorePinning" not in t:
+        needle = "    val enableNativeBridge: Boolean = true,\n    val nativeBridgeCapabilities: NativeBridgeCapabilities = NativeBridgeCapabilities(),"
+        add = needle + "\n\n    val enableCorePinning: Boolean = true,\n    val hardwareAcceleration: Boolean = true,"
+        if needle not in t:
+            raise SystemExit("enableNativeBridge missing")
+        t = t.replace(needle, add, 1)
+    t = t.replace("val performanceOptimization: Boolean = false,", "val performanceOptimization: Boolean = true,")
+    if "injectPerformanceScript" not in t:
+        old = """data class PerformanceOptimizationConfig(
+    val compressImages: Boolean = true,
+    val imageQuality: Int = 80,
+    val convertToWebP: Boolean = true,
+    val minifyCode: Boolean = true,
+    val minifySvg: Boolean = true,
+    val removeUnusedResources: Boolean = true
+)"""
+        new = """data class PerformanceOptimizationConfig(
+    val compressImages: Boolean = true,
+    val imageQuality: Int = 80,
+    val convertToWebP: Boolean = true,
+    val minifyCode: Boolean = true,
+    val minifySvg: Boolean = true,
+    val removeUnusedResources: Boolean = true,
+    val parallelProcessing: Boolean = true,
+    val enableCache: Boolean = true,
+    val injectPreloadHints: Boolean = true,
+    val injectLazyLoading: Boolean = true,
+    val optimizeScripts: Boolean = true,
+    val injectDnsPrefetch: Boolean = true,
+    val injectPerformanceScript: Boolean = true
+)"""
+        if old not in t:
+            raise SystemExit("PerformanceOptimizationConfig missing")
+        t = t.replace(old, new, 1)
+    p.write_text(t)
+    print("models")
+
+def patch_ui():
+    p = ROOT / "app/src/main/java/com/webtoapp/ui/screens/CreateAppWebViewCards.kt"
+    t = p.read_text()
+    if "Performance core pin" not in t:
+        needle = """                ) {
+                    WtaSection(
+                        title = Strings.sectionBrowserIdentity,
+                        headerStyle = WtaSectionHeaderStyle.Quiet,
+                        collapsible = true,
+                        initiallyExpanded = false
+                    ) {
+                        UserAgentControls(config = config, onConfigChange = onConfigChange)
+                    }"""
+        extra = """                ) {
+                    WtaSection(
+                        title = "Performance",
+                        headerStyle = WtaSectionHeaderStyle.Quiet,
+                        collapsible = true,
+                        initiallyExpanded = true
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            WtaToggleRow(
+                                title = "Performance core pin",
+                                checked = config.enableCorePinning,
+                                onCheckedChange = { onConfigChange(config.copy(enableCorePinning = it)) }
+                            )
+                            WtaSectionDivider()
+                            WtaToggleRow(
+                                title = "Hardware acceleration",
+                                checked = config.hardwareAcceleration,
+                                onCheckedChange = { onConfigChange(config.copy(hardwareAcceleration = it)) }
+                            )
+                            WtaSectionDivider()
+                            WtaToggleRow(
+                                title = "Inject performance scripts",
+                                checked = config.performanceOptimization,
+                                onCheckedChange = { onConfigChange(config.copy(performanceOptimization = it)) }
+                            )
+                        }
+                    }
+                    WtaSection(
+                        title = Strings.sectionBrowserIdentity,
+                        headerStyle = WtaSectionHeaderStyle.Quiet,
+                        collapsible = true,
+                        initiallyExpanded = false
+                    ) {
+                        UserAgentControls(config = config, onConfigChange = onConfigChange)
+                    }"""
+        if needle not in t:
+            raise SystemExit("UI insert point missing")
+        t = t.replace(needle, extra, 1)
+        p.write_text(t)
+        print("ui advanced")
+
+    p2 = ROOT / "app/src/main/java/com/webtoapp/ui/screens/CreateAppApkSection.kt"
+    t2 = p2.read_text()
+    if "injectPerformanceScript" in t2 and "enableCache" in t2:
+        print("apk section ok")
+        return
+    block = """
+            WtaToggleRow(
+                title = "Smart cache",
+                subtitle = "Cache optimized assets (enableCache)",
+                checked = config.performanceConfig.enableCache,
+                onCheckedChange = { onConfigChange(config.copy(performanceConfig = config.performanceConfig.copy(enableCache = it))) }
+            )
+            WtaSectionDivider()
+            WtaToggleRow(
+                title = "Inject performance scripts",
+                subtitle = "Inject page performance JS (__perf_start__/__perf_end__)",
+                checked = config.performanceConfig.injectPerformanceScript,
+                onCheckedChange = { onConfigChange(config.copy(performanceConfig = config.performanceConfig.copy(injectPerformanceScript = it))) }
+            )
+            WtaSectionDivider()
+            WtaToggleRow(
+                title = "Preload hints",
+                checked = config.performanceConfig.injectPreloadHints,
+                onCheckedChange = { onConfigChange(config.copy(performanceConfig = config.performanceConfig.copy(injectPreloadHints = it))) }
+            )
+            WtaSectionDivider()
+            WtaToggleRow(
+                title = "Lazy loading",
+                checked = config.performanceConfig.injectLazyLoading,
+                onCheckedChange = { onConfigChange(config.copy(performanceConfig = config.performanceConfig.copy(injectLazyLoading = it))) }
+            )
+            WtaSectionDivider()
+            WtaToggleRow(
+                title = "DNS prefetch",
+                checked = config.performanceConfig.injectDnsPrefetch,
+                onCheckedChange = { onConfigChange(config.copy(performanceConfig = config.performanceConfig.copy(injectDnsPrefetch = it))) }
+            )
+"""
+    key = "visible = config.performanceOptimization"
+    i = t2.find(key)
+    if i < 0:
+        print("WARN no performanceOptimization visibility block")
+        return
+    j = t2.find("Column(", i)
+    k = t2.find("{", j)
+    t2 = t2[: k + 1] + block + t2[k + 1 :]
+    p2.write_text(t2)
+    print("apk performance sub-options")
+
+def patch_mapper():
+    p = ROOT / "app/src/main/java/com/webtoapp/core/apkbuilder/ApkConfigMapper.kt"
+    t = p.read_text()
+    old = 'if (config.performanceOptimization) {\n        add(com.webtoapp.data.model.UserScript(\n            name = "__perf_start__"'
+    new = 'if (config.performanceOptimization && config.performanceConfig.injectPerformanceScript) {\n        add(com.webtoapp.data.model.UserScript(\n            name = "__perf_start__"'
+    if old in t:
+        p.write_text(t.replace(old, new, 1))
+        print("mapper injectPerformanceScript gate")
+
+def patch_permissions():
+    p = ROOT / "app/src/main/java/com/webtoapp/data/model/ExportPermissionCatalog.kt"
+    t = p.read_text()
+    if "feature detection advisory only" in t:
+        print("perms already free")
+        return
+    if "if (perm.feature(this, defaults)) return true" not in t:
+        print("WARN feature force line missing")
+        return
+    t = t.replace(
+        "if (perm.feature(this, defaults)) return true\n    return false",
+        "// feature detection advisory only — user can freely toggle permissions\n    return false",
+        1,
+    )
+    p.write_text(t)
+    print("permissions free toggle")
+
+def patch_minsdk():
+    p = ROOT / "app/src/main/java/com/webtoapp/core/apkbuilder/GeneratedSdkLevels.kt"
+    t = p.read_text()
+    if "listOf(21, 22, 23" in t:
+        return
+    t = t.replace(
+        "val MIN_SDK_CHOICES = listOf(23, 24, 26, 28, 31, 33, 34, 35, 36)",
+        "val MIN_SDK_CHOICES = listOf(21, 22, 23, 24, 26, 28, 31, 33, 34, 35, 36)",
+    )
+    if "GECKO_LOW_MIN_SDK" not in t:
+        t = t.replace("const val TEMPLATE_MIN_SDK = 23", "const val TEMPLATE_MIN_SDK = 23\n    const val GECKO_LOW_MIN_SDK = 21")
+    t = t.replace(
+        "val min = (minRequested ?: TEMPLATE_MIN_SDK)\n            .coerceIn(TEMPLATE_MIN_SDK, target)",
+        "val floor = if (minRequested != null && minRequested < TEMPLATE_MIN_SDK) GECKO_LOW_MIN_SDK else TEMPLATE_MIN_SDK\n        val min = (minRequested ?: TEMPLATE_MIN_SDK)\n            .coerceIn(floor, target)",
+    )
+    t = t.replace(
+        "return requested.coerceIn(TEMPLATE_MIN_SDK, effectiveTargetSdk)",
+        "val floor = if (requested < TEMPLATE_MIN_SDK) GECKO_LOW_MIN_SDK else TEMPLATE_MIN_SDK\n        return requested.coerceIn(floor, effectiveTargetSdk)",
+    )
+    p.write_text(t)
+    print("minSdk 21")
+
+def patch_webview_activity():
+    p = ROOT / "app/src/main/java/com/webtoapp/ui/webview/WebViewActivity.kt"
+    t = p.read_text()
+    if "CrCorePinBridge" in t:
+        return
+    old = """                                            addJavascriptInterface(
+                                                nb,
+                                                com.webtoapp.core.webview.NativeBridge.JS_INTERFACE_NAME
+                                            )
+                                            (context as? WebViewActivity)?.nativeBridge = nb"""
+    new = """                                            addJavascriptInterface(
+                                                nb,
+                                                com.webtoapp.core.webview.NativeBridge.JS_INTERFACE_NAME
+                                            )
+                                            if (effectiveWebApp.webViewConfig.enableCorePinning) {
+                                                val corePin = com.webtoapp.core.corepin.CrCorePinBridge()
+                                                addJavascriptInterface(corePin, com.webtoapp.core.corepin.CrCorePinBridge.JS_INTERFACE_NAME)
+                                                try { corePin.autoPinHeavy() } catch (_: Throwable) {}
+                                            }
+                                            (context as? WebViewActivity)?.nativeBridge = nb"""
+    if old not in t:
+        raise SystemExit("WebViewActivity site missing")
+    p.write_text(t.replace(old, new, 1))
+    print("WebViewActivity")
+
+def force_ha(manifest: Path):
+    t = manifest.read_text()
+    app = t.find("<application")
+    if app >= 0 and 'android:hardwareAccelerated="true"' not in t[app : app + 400]:
+        t = t.replace("<application", '<application\n        android:hardwareAccelerated="true"', 1)
+    def act_sub(m):
+        b = m.group(0)
+        if "hardwareAccelerated" in b:
+            return b
+        if b.rstrip().endswith("/>"):
+            return b.rstrip()[:-2].rstrip() + ' android:hardwareAccelerated="true" />'
+        return b.rstrip()[:-1] + ' android:hardwareAccelerated="true">'
+    t = re.sub(r"<activity(?!-)\b[^>]*>", act_sub, t)
+    manifest.write_text(t)
+
+def main():
+    if not (ROOT / "app").is_dir():
+        raise SystemExit(f"bad tree {ROOT}")
+    copy_new_files()
+    patch_cmake()
+    patch_models()
+    patch_ui()
+    patch_mapper()
+    patch_permissions()
+    patch_minsdk()
+    patch_webview_activity()
+    for rel in ("shell/src/main/AndroidManifest.xml", "app/src/main/AndroidManifest.xml"):
+        force_ha(ROOT / rel)
+        print("HA", rel)
+    print("OK", ROOT)
+
+if __name__ == "__main__":
+    main()
