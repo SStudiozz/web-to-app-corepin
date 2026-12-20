@@ -95,7 +95,7 @@ for p in files:
         t = t.replace("labelSmall = labelSmall.scaledBy(factor, family),\n    )", "labelSmall = labelSmall.scaledBy(factor, family)\n    )")
     # Compatibility shims for APIs added after Material3 1.3.x.
     if p.name == "WtaButton.kt":
-        t = re.sub(r"(?m)^    val buttonShapes = .*?\n\n", "", t)
+        t = re.sub(r"(?s)^    val buttonShapes = if \(shape == null\).*?^    \)\n", "", t, flags=re.M)
         t = t.replace("shapes = buttonShapes,", "shape = shape ?: MaterialTheme.shapes.small,")
         t = t.replace("shapes = IconButtonDefaults.shapes(),", "shape = MaterialTheme.shapes.small,")
     elif p.name == "WtaControls.kt":
@@ -104,6 +104,7 @@ for p in files:
         t = t.replace("MaterialTheme.motionScheme.fastEffectsSpec()", "WtaMotion.fastEffectsSpec()")
         t = t.replace("val motion = MaterialTheme.motionScheme", "")
         t = t.replace("motion.fastEffectsSpec()", "WtaMotion.fastEffectsSpec()")
+    t = re.sub(r"\bmotion\.(defaultSpatialSpec|fastSpatialSpec|slowSpatialSpec|defaultEffectsSpec|fastEffectsSpec|slowEffectsSpec)\s*\(\)", r"WtaMotion.\\1()", t)
     elif p.name == "WtaFeedback.kt":
         t = t.replace("    val motion = MaterialTheme.motionScheme\n", "")
         t = t.replace("remember(input, motion,", "remember(input,")
