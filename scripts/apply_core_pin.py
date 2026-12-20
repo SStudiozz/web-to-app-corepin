@@ -178,11 +178,58 @@ def patch_ui():
 def patch_mapper():
     p = ROOT / "app/src/main/java/com/webtoapp/core/apkbuilder/ApkConfigMapper.kt"
     t = p.read_text()
-    old = 'if (config.performanceOptimization) {\n        add(com.webtoapp.data.model.UserScript(\n            name = "__perf_start__"'
-    new = 'if (config.performanceOptimization && config.performanceConfig.injectPerformanceScript) {\n        add(com.webtoapp.data.model.UserScript(\n            name = "__perf_start__"'
-    if old in t:
-        p.write_text(t.replace(old, new, 1))
-        print("mapper injectPerformanceScript gate")
+
+    # The performance sub-options belong to ApkExportConfig, not WebViewConfig.
+    # Thread the one required flag through the mapper explicitly.
+    old_sig = """internal fun buildExportInjectScripts(
+    config: com.webtoapp.data.model.WebViewConfig,
+    context: Context?
+): List<com.webtoapp.data.model.UserScript>"""
+    new_sig = """internal fun buildExportInjectScripts(
+    config: com.webtoapp.data.model.WebViewConfig,
+    context: Context?,
+    injectPerformanceScript: Boolean = true
+): List<com.webtoapp.data.model.UserScript>"""
+    if old_sig in t:
+        t = t.replace(old_sig, new_sig, 1)
+        print("mapper helper signature")
+    elif new_sig not in t:
+        raise SystemExit("buildExportInjectScripts signature missing")
+
+    old_gate = 'if (config.performanceOptimization) {\\n        add(com.webtoapp.data.model.UserScript(\\n            name = "__perf_start__"'
+    new_gate = 'if (config.performanceOptimization && injectPerformanceScript) {\\n        add(com.webtoapp.data.model.UserScript(\\n            name = "__perf_start__"'
+    if old_gate in t:
+        t = t.replace(old_gate, new_gate, 1)
+        print("mapper performance script gate")
+    elif new_gate not in t:
+        raise SystemExit("performance script gate missing")
+
+    old_webview_sig = "private fun com.webtoapp.data.model.WebViewConfig.toWebViewBlock(context: Context?): WebViewBlock {"
+    new_webview_sig = """private fun com.webtoapp.data.model.WebViewConfig.toWebViewBlock(
+    context: Context?,
+    injectPerformanceScript: Boolean
+): WebViewBlock {"""
+    if old_webview_sig in t:
+        t = t.replace(old_webview_sig, new_webview_sig, 1)
+        print("mapper WebViewBlock signature")
+    elif new_webview_sig not in t:
+        raise SystemExit("toWebViewBlock signature missing")
+
+    old_resolve = "val resolvedInjectScripts = buildExportInjectScripts(this, context)"
+    new_resolve = "val resolvedInjectScripts = buildExportInjectScripts(this, context, injectPerformanceScript)"
+    if old_resolve in t:
+        t = t.replace(old_resolve, new_resolve, 1)
+    elif new_resolve not in t:
+        raise SystemExit("resolvedInjectScripts call missing")
+
+    old_block = "val block = webViewConfig.toWebViewBlock(context)"
+    new_block = "val block = webViewConfig.toWebViewBlock(\\n        context,\\n        apkExportConfig?.performanceConfig?.injectPerformanceScript ?: true\\n    )"
+    if old_block in t:
+        t = t.replace(old_block, new_block, 1)
+    elif new_block not in t:
+        raise SystemExit("buildWebViewBlock call missing")
+
+    p.write_text(t)
 
 def patch_permissions():
     p = ROOT / "app/src/main/java/com/webtoapp/data/model/ExportPermissionCatalog.kt"
