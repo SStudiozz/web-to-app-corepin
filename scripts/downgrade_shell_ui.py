@@ -103,7 +103,7 @@ for p in files:
             icon_end = t.find("    ) {", icon_start)
             if icon_end >= 0:
                 block = t[icon_start:icon_end]
-                block = block.replace("shape = MaterialTheme.shapes.small,\\n", "")
+                block = block.replace("shape = MaterialTheme.shapes.small,\n", "")
                 t = t[:icon_start] + block + t[icon_end:]
     elif p.name == "WtaControls.kt":
         t = t.replace("            horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterHorizontally),\n", "")
