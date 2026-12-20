@@ -16,6 +16,10 @@ jobs:
   package-apks:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      # Avoid runner OOM / lost communication on multi-flavor builds
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx6g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8
+      ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
     steps:
       - name: Checkout patch repo
         uses: actions/checkout@v4
@@ -50,24 +54,29 @@ jobs:
             "cmake;3.22.1" \
             "ndk;28.2.13676358"
 
-      - name: Build APKs
+      - name: Build standardRelease APK only
         working-directory: upstream
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon --no-configuration-cache \
             -Dkotlin.compiler.execution.strategy=in-process \
             -PallowDebugSignedRelease=true \
-            :app:assembleStandardDebug \
-            :app:assembleStandardRelease \
-            :shell:assembleDebug \
+            :app:assembleStandardRelease
+
+      - name: Build shellRelease APK
+        working-directory: upstream
+        run: |
+          ./gradlew --no-daemon --no-configuration-cache \
+            -Dkotlin.compiler.execution.strategy=in-process \
+            -PallowDebugSignedRelease=true \
             :shell:assembleRelease
 
-      - name: Upload standard + shell APKs
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: corepin-standard-shell-apks-${{ github.run_number }}
+          name: corepin-apks-${{ github.run_number }}
           path: |
-            upstream/app/build/outputs/apk/standard/**/*.apk
-            upstream/shell/build/outputs/apk/**/*.apk
+            upstream/app/build/outputs/apk/standard/release/**/*.apk
+            upstream/shell/build/outputs/apk/release/**/*.apk
           if-no-files-found: error
           retention-days: 14
