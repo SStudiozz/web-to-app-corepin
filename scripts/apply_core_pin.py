@@ -258,6 +258,18 @@ def patch_minsdk():
         shell_text = shell_text[:match.start()] + match.group(1) + "21" + match.group(2) + shell_text[match.end():]
         shell_gradle.write_text(shell_text)
         print("export shell minSdk 21")
+        # API 21-compatible versions: newer releases raised their minSdk.
+        shell_text = shell_text.replace(
+            "com.google.android.material:material:1.14.0",
+            "com.google.android.material:material:1.13.0",
+        )
+        shell_text = shell_text.replace(
+            "androidx.webkit:webkit:1.15.0",
+            "androidx.webkit:webkit:1.14.0",
+        )
+        shell_gradle.write_text(shell_text)
+        print("API 21-compatible Material 1.13.0 and AndroidX WebKit 1.14.0")
+
     elif not re.search(r"defaultConfig\s*\{.*?\bminSdk\s*=\s*21\b", shell_text, re.S):
         raise SystemExit("shell defaultConfig minSdk 23/21 not found; refusing manifest-only downgrade")
 
