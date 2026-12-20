@@ -91,7 +91,7 @@ for p in files:
     elif p.name == "Typography.kt":
         # Remove the 15 expressive Typography constructor arguments and the matching copy arguments.
         t = re.sub(r"(?m)^    (?:display|headline|title|body|label)(?:Large|Medium|Small)Emphasized = TextStyle\(.*?^\s{4}\),?\n", "", t, flags=re.S)
-        t = re.sub(r"(?m)^        (?:display|headline|title|body|label)(?:Large|Medium|Small)Emphasized = .*?,\n", "", t)
+        t = re.sub(r"(?m)^\s*(?:display|headline|title|body|label)(?:Large|Medium|Small)Emphasized\s*=.*?,?\s*\n", "", t)
         t = t.replace("labelSmall = labelSmall.scaledBy(factor, family),\n    )", "labelSmall = labelSmall.scaledBy(factor, family)\n    )")
     # Compatibility shims for APIs added after Material3 1.3.x.
     if p.name == "WtaButton.kt":
