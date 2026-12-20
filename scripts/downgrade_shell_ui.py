@@ -97,7 +97,14 @@ for p in files:
     if p.name == "WtaButton.kt":
         t = re.sub(r"(?s)^    val buttonShapes = if \(shape == null\).*?^    \)\n", "", t, flags=re.M)
         t = t.replace("shapes = buttonShapes,", "shape = shape ?: MaterialTheme.shapes.small,")
-        t = t.replace("shapes = IconButtonDefaults.shapes(),", "shape = MaterialTheme.shapes.small,")
+        t = t.replace("shapes = IconButtonDefaults.shapes(),", "")
+        icon_start = t.find("    IconButton(")
+        if icon_start >= 0:
+            icon_end = t.find("    ) {", icon_start)
+            if icon_end >= 0:
+                block = t[icon_start:icon_end]
+                block = block.replace("shape = MaterialTheme.shapes.small,\\n", "")
+                t = t[:icon_start] + block + t[icon_end:]
     elif p.name == "WtaControls.kt":
         t = t.replace("            horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterHorizontally),\n", "")
         t = t.replace("            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),\n", "")
