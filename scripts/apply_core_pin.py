@@ -273,6 +273,17 @@ def patch_minsdk():
     elif not re.search(r"defaultConfig\s*\{.*?\bminSdk\s*=\s*21\b", shell_text, re.S):
         raise SystemExit("shell defaultConfig minSdk 23/21 not found; refusing manifest-only downgrade")
 
+    # Cronet 143 requires API 23. Pin the exported shell to the known API-21
+    # compatible Cronet 113 line; leave the builder app dependency untouched.
+    cronet_143 = "org.chromium.net:cronet-embedded:143.7445.0"
+    cronet_113 = "org.chromium.net:cronet-embedded:113.5672.61"
+    if cronet_143 in shell_text:
+        shell_text = shell_text.replace(cronet_143, cronet_113, 1)
+        print("export shell Cronet 113.5672.61 (API 21 compatible)")
+    elif cronet_113 not in shell_text:
+        raise SystemExit("shell Cronet dependency 143/113 not found; refusing unverified downgrade")
+    shell_gradle.write_text(shell_text)
+
     p = ROOT / "app/src/main/java/com/webtoapp/core/apkbuilder/GeneratedSdkLevels.kt"
     t = p.read_text()
     t = t.replace(
