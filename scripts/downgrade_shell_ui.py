@@ -45,6 +45,9 @@ object WtaMotion {
         if (durationScale == 0f) snap() else tween((120 * durationScale).toInt(), easing = StandardEasing)
     fun <T> bouncySpring(): FiniteAnimationSpec<T> =
         if (durationScale == 0f) snap() else spring(dampingRatio = 0.68f, stiffness = 420f / (durationScale * durationScale))
+    fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = pressSpring()
+    fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = settleSpring()
+    fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = snapSpring()
 
     private fun <T> timed(duration: Int, delay: Int, easing: Easing): TweenSpec<T> =
         tween((duration * durationScale).toInt(), (delay * durationScale).toInt(), easing)
@@ -99,6 +102,9 @@ for p in files:
     t = t.replace("WtaMotion.applyScheme(durationScale, scheme)", "WtaMotion.applyScheme(durationScale)")
     t = re.sub(r"^\s*motionScheme\s*=\s*[^,\n]+,?\s*\n", "", t, flags=re.M)
     t = t.replace("val motion = MaterialTheme.motionScheme", "")
+    t = t.replace("motion.fastSpatialSpec()", "WtaMotion.fastSpatialSpec()")
+    t = t.replace("motion.defaultSpatialSpec()", "WtaMotion.defaultSpatialSpec()")
+    t = t.replace("motion.fastEffectsSpec()", "WtaMotion.fastEffectsSpec()")
     t = re.sub(r"MaterialTheme\.motionScheme\.(defaultSpatialSpec|fastSpatialSpec|slowSpatialSpec|defaultEffectsSpec|fastEffectsSpec|slowEffectsSpec)\s*<([^>]+)>\s*\(\)", r"WtaMotion.\1<\2>()", t)
     t = re.sub(r"MaterialTheme\.motionScheme\.(defaultSpatialSpec|fastSpatialSpec|slowSpatialSpec|defaultEffectsSpec|fastEffectsSpec|slowEffectsSpec)\s*\(\)", r"WtaMotion.\1()", t)
     if "WtaMotion." in t and "package com.webtoapp.ui.design" not in t and "import com.webtoapp.ui.design.WtaMotion" not in t:
