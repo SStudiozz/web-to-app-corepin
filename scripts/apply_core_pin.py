@@ -273,8 +273,16 @@ def patch_minsdk():
     elif not re.search(r"defaultConfig\s*\{.*?\bminSdk\s*=\s*21\b", shell_text, re.S):
         raise SystemExit("shell defaultConfig minSdk 23/21 not found; refusing manifest-only downgrade")
 
-    # Compose Material3 1.5.0-alpha17 raised minSdk to 23. Use the April 2025
-    # Compose BOM line, which maps Material3 to 1.3.2 (API-21 compatible).
+    # The BOM does not override an explicit material3 version. Pin the shell's
+    # direct Material3 dependency as well as its BOM to the API-21-compatible line.
+    material3_new = 'implementation("androidx.compose.material3:material3:1.5.0-alpha17")'
+    material3_api21 = 'implementation("androidx.compose.material3:material3:1.3.2")'
+    if material3_new in shell_text:
+        shell_text = shell_text.replace(material3_new, material3_api21, 1)
+        print("export shell Material3 1.3.2 (API 21 compatible)")
+    elif material3_api21 not in shell_text:
+        raise SystemExit("shell Material3 dependency 1.5.0-alpha17/1.3.2 not found; refusing unverified downgrade")
+
     compose_bom_new = "androidx.compose:compose-bom:2026.06.01"
     compose_bom_api21 = "androidx.compose:compose-bom:2025.04.01"
     if compose_bom_new in shell_text:
