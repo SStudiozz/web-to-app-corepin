@@ -184,7 +184,6 @@ fun WtaDropdownMenuItem(
     )
 }
 """
-    t = re.sub(r"\bmotion\.(defaultSpatialSpec|fastSpatialSpec|slowSpatialSpec|defaultEffectsSpec|fastEffectsSpec|slowEffectsSpec)\s*\(\)", r"WtaMotion.\1()", t)
     elif p.name == "WtaTransitions.kt":
         t = t.replace("        val scheme = MaterialTheme.motionScheme\n", "")
         t = t.replace("scheme.defaultSpatialSpec()", "WtaMotion.defaultSpatialSpec()")
@@ -193,6 +192,7 @@ fun WtaDropdownMenuItem(
     elif p.name == "Typography.kt":
         # Material3 1.3 Typography.copy has only the standard 15 style parameters.
         t = re.sub(r"(?m)^        (?:display|headline|title|body|label)(?:Large|Medium|Small)Emphasized = .*?,\n", "", t)
+    t = re.sub(r"\bmotion\.(defaultSpatialSpec|fastSpatialSpec|slowSpatialSpec|defaultEffectsSpec|fastEffectsSpec|slowEffectsSpec)\s*\(\)", r"WtaMotion.\1()", t)
     # Add the compatibility typography extension import wherever an emphasized style is referenced.
     if p.name != "Typography.kt" and re.search(r"typography\.[A-Za-z]+Emphasized", t):
         if "import com.webtoapp.ui.theme.*" not in t and "package com.webtoapp.ui.theme" not in t:
