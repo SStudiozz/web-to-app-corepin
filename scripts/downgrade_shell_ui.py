@@ -117,6 +117,7 @@ for p in files:
         t = t.replace("motion.fastEffectsSpec(), motion.defaultEffectsSpec()", "WtaMotion.fastEffectsSpec(), WtaMotion.defaultSpatialSpec()")
     elif p.name == "WtaDisplay.kt":
         t = t.replace("LoadingIndicator(", "CircularProgressIndicator(")
+        t = t.replace("fun WtaCircularProgressIndicator(", "fun WtaLoadingIndicator(")
         t = t.replace("import androidx.compose.material3.LoadingIndicator\n", "import androidx.compose.material3.CircularProgressIndicator\n")
     elif p.name == "WtaMenu.kt":
         t = """package com.webtoapp.ui.design
