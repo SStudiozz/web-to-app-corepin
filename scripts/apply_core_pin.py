@@ -52,38 +52,60 @@ def patch_webview_config():
     print("WebApp.kt config fields")
 
 def patch_ui():
+    """Put toggles in Browser Advanced (Extensions > Advanced settings) — more visible than Special."""
     p = ROOT / "app/src/main/java/com/webtoapp/ui/screens/CreateAppWebViewCards.kt"
     t = p.read_text()
-    needle = """SpecialAdvancedRow(
-                            title = Strings.nativeBridgeTitle,
-                            subtitle = Strings.nativeBridgeDesc.ifDescriptionsShown(),
-                            icon = Icons.Outlined.Api,
-                            checked = config.enableNativeBridge,
-                            onCheckedChange = { onConfigChange(config.copy(enableNativeBridge = it)) }
-                        )"""
-    # SpecialAdvancedRow requires a trailing content lambda
-    extra = """SpecialAdvancedRow(
-                            title = "Performance core pin",
-                            subtitle = "Pin heavy native work to big cores (JNI). JS: Android.scanCores / autoPinHeavy".ifDescriptionsShown(),
-                            icon = Icons.Outlined.Memory,
-                            checked = config.enableCorePinning,
-                            onCheckedChange = { onConfigChange(config.copy(enableCorePinning = it)) }
-                        ) { }
-                        SpecialAdvancedRow(
-                            title = "Hardware acceleration",
-                            subtitle = "GPU composition for the app shell (exported APK + preview)".ifDescriptionsShown(),
-                            icon = Icons.Outlined.Speed,
-                            checked = config.hardwareAcceleration,
-                            onCheckedChange = { onConfigChange(config.copy(hardwareAcceleration = it)) }
-                        ) { }
-                        """
-    if "enableCorePinning" in t:
+    if "enableCorePinning" in t and "Performance core pin" in t:
         print("UI already patched")
         return
+
+    needle = """                ) {
+                    WtaSection(
+                        title = Strings.sectionBrowserIdentity,
+                        headerStyle = WtaSectionHeaderStyle.Quiet,
+                        collapsible = true,
+                        initiallyExpanded = false
+                    ) {
+                        UserAgentControls(config = config, onConfigChange = onConfigChange)
+                    }"""
+
+    extra = """                ) {
+                    WtaSection(
+                        title = "Performance",
+                        headerStyle = WtaSectionHeaderStyle.Quiet,
+                        collapsible = true,
+                        initiallyExpanded = true
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            WtaToggleRow(
+                                title = "Performance core pin",
+                                subtitle = "Pin heavy native work to big CPU cores (JNI). JS: Android.scanCores / autoPinHeavy",
+                                checked = config.enableCorePinning,
+                                onCheckedChange = { onConfigChange(config.copy(enableCorePinning = it)) }
+                            )
+                            WtaSectionDivider()
+                            WtaToggleRow(
+                                title = "Hardware acceleration",
+                                subtitle = "GPU composition for WebView / activities",
+                                checked = config.hardwareAcceleration,
+                                onCheckedChange = { onConfigChange(config.copy(hardwareAcceleration = it)) }
+                            )
+                        }
+                    }
+
+                    WtaSection(
+                        title = Strings.sectionBrowserIdentity,
+                        headerStyle = WtaSectionHeaderStyle.Quiet,
+                        collapsible = true,
+                        initiallyExpanded = false
+                    ) {
+                        UserAgentControls(config = config, onConfigChange = onConfigChange)
+                    }"""
+
     if needle not in t:
-        raise SystemExit("CreateAppWebViewCards.kt: native bridge row not found")
-    p.write_text(t.replace(needle, extra + needle, 1))
-    print("UI toggles")
+        raise SystemExit("CreateAppWebViewCards.kt: BrowserAdvanced insert point not found")
+    p.write_text(t.replace(needle, extra, 1))
+    print("UI toggles in Browser Advanced")
 
 def patch_shell_activity():
     print("ShellActivity: skip corepin inject (shell runtime classpath)")
