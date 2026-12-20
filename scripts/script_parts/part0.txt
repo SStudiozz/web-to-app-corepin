@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Apply core-pin, HA, v2.7.7 performance options, free permissions, minSdk 21 onto WebToApp v3.1.1."""
+from __future__ import annotations
+import re, shutil, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+PATCH = HERE / "patch_files"
+ROOT = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
+
+def copy_new_files():
+    for src in PATCH.rglob("*"):
+        if src.is_dir():
+            continue
+        rel = src.relative_to(PATCH)
+        dst = ROOT / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        print("copy", rel)
+
+def patch_cmake():
+    cmake = ROOT / "app/src/main/cpp/CMakeLists.txt"
+    t = cmake.read_text()
+    if "cr_core_pin" in t:
+        print("cmake already has cr_core_pin")
+        return
+    t = t.rstrip() + """
+
+add_library(cr_core_pin SHARED core_pin.cpp)
+target_compile_options(cr_core_pin PRIVATE -O3 -ffunction-sections -fdata-sections -DNDEBUG)
+target_link_libraries(cr_core_pin ${log-lib})
+set_target_properties(cr_core_pin PROPERTIES LINK_FLAGS "-Wl,--gc-sections -Wl,-z,max-page-size=16384")
+"""
+    cmake.write_text(t)
+    print("cmake patched")
+
+def patch_webview_config():
+    p = ROOT / "app/src/main/java/com/webtoapp/data/model/WebApp.kt"
+    t = p.read_text()
+    old = "    val enableNativeBridge: Boolean = true,\n    val nativeBridgeCapabilities: NativeBridgeCapabilities = NativeBridgeCapabilities(),"
+    new = """    val enableNativeBridge: Boolean = true,
+    val nativeBridgeCapabilities: NativeBridgeCapabilities = NativeBridgeCapabilities(),
+
+    val enableCorePinning: Boolean = true,
+    val hardwareAcceleration: Boolean = true,"""
+    if "enableCorePinning" not in t:
+        if old not in t:
+            raise SystemExit("WebApp.kt enableNativeBridge block missing")
+        t = t.replace(old, new, 1)
+        print("core pin fields")
+    t = t.replace("val performanceOptimization: Boolean = false,", "val performanceOptimization: Boolean = true,")
+
+    # Restore full PerformanceOptimizationConfig (v2.7.7)
+    old_cfg = """data class PerformanceOptimizationConfig(
+    val compressImages: Boolean = true,
+    val imageQuality: Int = 80,
+    val convertToWebP: Boolean = true,
+    val minifyCode: Boolean = true,
+    val minifySvg: Boolean = true,
+    val removeUnusedResources: Boolean = true
+) {
+    fun toOptimizerConfig(): com.webtoapp.core.linux.PerformanceOptimizer.OptimizeConfig {
+        return com.webtoapp.core.linux.PerformanceOptimizer.OptimizeConfig(
+            compressImages = compressImages,
+            imageQuality = imageQuality,
+            convertToWebP = convertToWebP,
+            minifyCode = minifyCode,
+            minifySvg = minifySvg,
+            removeUnusedResources = removeUnusedResources
+        )
+    }
+}"""
+    new_cfg = """data class PerformanceOptimizationConfig(
+    val compressImages: Boolean = true,
+    val imageQuality: Int = 80,
+    val convertToWebP: Boolean = true,
+    val minifyCode: Boolean = true,
+    val minifySvg: Boolean = true,
+    val removeUnusedResources: Boolean = true,
+    val parallelProcessing: Boolean = true,
+    val enableCache: Boolean = true,
+    val injectPreloadHints: Boolean = true,
+    val injectLazyLoading: Boolean = true,
+    val optimizeScripts: Boolean = true,
+    val injectDnsPrefetch: Boolean = true,
+    val injectPerformanceScript: Boolean = true
+) {
+    fun toOptimizerConfig(): com.webtoapp.core.linux.PerformanceOptimizer.OptimizeConfig {
+        return com.webtoapp.core.linux.PerformanceOptimizer.OptimizeConfig(
+            compressImages = compressImages,
+            imageQuality = imageQuality,
+            convertToWebP = convertToWebP,
+            minifyCode = minifyCode,
+            minifySvg = minifySvg,
+            removeUnusedResources = removeUnusedResources
+        )
+    }
+}"""
+    if "injectPerformanceScript" not in t:
+        if old_cfg not in t:
+            m = re.search(r"data class PerformanceOptimizationConfig\([\s\S]*?^\}", t, re.M)
+            if not m:
+                raise SystemExit("PerformanceOptimizationConfig not found")
+            t = t[:m.start()] + new_cfg + t[m.end():]
+        else:
+            t = t.replace(old_cfg, new_cfg, 1)
+        print("PerformanceOptimizationConfig restored (v2.7.7 fields)")
+    p.write_text(t)
+
+def patch_ui_advanced():
+    p = ROOT / "app/src/main/java/com/webtoapp/ui/screens/CreateAppWebViewCards.kt"
+    t = p.read_text()
+    if "Inject performance scripts" in t and "Performance core pin" in t:
+        print("advanced performance UI ok")
+        return
+    needle = """                ) {
+                    WtaSection(
+                        title = Strings.sectionBrowserIdentity,
+                        headerStyle = WtaSectionHeaderStyle.Quiet,
+                        collapsible = true,
+                        initiallyExpanded = false
+                    ) {
+                        UserAgentControls(config = config, onConfigChange = onConfigChange)
+                    }"""
