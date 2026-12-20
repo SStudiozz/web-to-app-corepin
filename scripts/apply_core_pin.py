@@ -341,9 +341,13 @@ def patch_shell_ui_gradle():
         t = t.rstrip() + "\n" + task + "\n"
         p.write_text(t)
         print("shell-only Material3 UI compatibility task")
+    source_helper = HERE / "scripts/downgrade_shell_ui.py"
     helper = ROOT / "scripts/downgrade_shell_ui.py"
-    if not helper.exists():
-        raise SystemExit("shell UI compatibility helper was not copied into scripts/")
+    if not source_helper.exists():
+        raise SystemExit("scripts/downgrade_shell_ui.py is missing from the patch repository")
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source_helper, helper)
+    print("copied shell UI compatibility transformer")
 
 def patch_webview_activity():
     p = ROOT / "app/src/main/java/com/webtoapp/ui/webview/WebViewActivity.kt"
