@@ -196,8 +196,8 @@ def patch_mapper():
     elif new_sig not in t:
         raise SystemExit("buildExportInjectScripts signature missing")
 
-    old_gate = 'if (config.performanceOptimization) {\\n        add(com.webtoapp.data.model.UserScript(\\n            name = "__perf_start__"'
-    new_gate = 'if (config.performanceOptimization && injectPerformanceScript) {\\n        add(com.webtoapp.data.model.UserScript(\\n            name = "__perf_start__"'
+    old_gate = 'if (config.performanceOptimization) {\n        add(com.webtoapp.data.model.UserScript(\n            name = "__perf_start__"'
+    new_gate = 'if (config.performanceOptimization && injectPerformanceScript) {\n        add(com.webtoapp.data.model.UserScript(\n            name = "__perf_start__"'
     if old_gate in t:
         t = t.replace(old_gate, new_gate, 1)
         print("mapper performance script gate")
@@ -223,7 +223,7 @@ def patch_mapper():
         raise SystemExit("resolvedInjectScripts call missing")
 
     old_block = "val block = webViewConfig.toWebViewBlock(context)"
-    new_block = "val block = webViewConfig.toWebViewBlock(\\n        context,\\n        apkExportConfig?.performanceConfig?.injectPerformanceScript ?: true\\n    )"
+    new_block = "val block = webViewConfig.toWebViewBlock(\n        context,\n        apkExportConfig?.performanceConfig?.injectPerformanceScript ?: true\n    )"
     if old_block in t:
         t = t.replace(old_block, new_block, 1)
     elif new_block not in t:
