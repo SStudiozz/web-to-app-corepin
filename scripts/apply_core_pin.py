@@ -253,36 +253,36 @@ def patch_minsdk():
     # Lower the shell template itself so the packed manifest and DEX agree.
     shell_gradle = ROOT / "shell/build.gradle.kts"
     shell_text = shell_gradle.read_text()
-    match = re.search(r"(defaultConfig\\s*\\{.*?\\bminSdk\\s*=\\s*)23(\\b)", shell_text, re.S)
+    match = re.search(r"(defaultConfig\s*\{.*?\bminSdk\s*=\s*)23(\b)", shell_text, re.S)
     if match:
         shell_text = shell_text[:match.start()] + match.group(1) + "21" + match.group(2) + shell_text[match.end():]
         shell_gradle.write_text(shell_text)
         print("export shell minSdk 21")
-    elif not re.search(r"defaultConfig\\s*\\{.*?\\bminSdk\\s*=\\s*21\\b", shell_text, re.S):
+    elif not re.search(r"defaultConfig\s*\{.*?\bminSdk\s*=\s*21\b", shell_text, re.S):
         raise SystemExit("shell defaultConfig minSdk 23/21 not found; refusing manifest-only downgrade")
 
     p = ROOT / "app/src/main/java/com/webtoapp/core/apkbuilder/GeneratedSdkLevels.kt"
     t = p.read_text()
     t = t.replace(
-        " * The shell template is compiled at minSdk 23 / targetSdk 35 / compileSdk 36.\\n"
-        " * Export rewrites the packed manifest rather than rebuilding the template.\\n"
-        " * minSdk may only be raised: the DEX and AndroidX set require API 23, so a\\n"
-        " * lower manifest value would install on devices that then crash at launch.\\n",
-        " * The exported shell template is compiled for API 21 / targetSdk 35 / compileSdk 36.\\n"
-        " * Export may raise minSdk, but never below the template's real runtime floor.\\n"
+        " * The shell template is compiled at minSdk 23 / targetSdk 35 / compileSdk 36.\n"
+        " * Export rewrites the packed manifest rather than rebuilding the template.\n"
+        " * minSdk may only be raised: the DEX and AndroidX set require API 23, so a\n"
+        " * lower manifest value would install on devices that then crash at launch.\n",
+        " * The exported shell template is compiled for API 21 / targetSdk 35 / compileSdk 36.\n"
+        " * Export may raise minSdk, but never below the template's real runtime floor.\n"
     )
     t = t.replace("const val TEMPLATE_MIN_SDK = 23", "const val TEMPLATE_MIN_SDK = 21")
     t = t.replace(
         "val MIN_SDK_CHOICES = listOf(23, 24, 26, 28, 31, 33, 34, 35, 36)",
         "val MIN_SDK_CHOICES = listOf(21, 22, 23, 24, 26, 28, 31, 33, 34, 35, 36)",
     )
-    t = t.replace("    const val GECKO_LOW_MIN_SDK = 21\\n", "")
+    t = t.replace("    const val GECKO_LOW_MIN_SDK = 21\n", "")
     t = t.replace(
-        "val floor = if (minRequested != null && minRequested < TEMPLATE_MIN_SDK) GECKO_LOW_MIN_SDK else TEMPLATE_MIN_SDK\\n        val min = (minRequested ?: TEMPLATE_MIN_SDK)\\n            .coerceIn(floor, target)",
-        "val min = (minRequested ?: TEMPLATE_MIN_SDK)\\n            .coerceIn(TEMPLATE_MIN_SDK, target)",
+        "val floor = if (minRequested != null && minRequested < TEMPLATE_MIN_SDK) GECKO_LOW_MIN_SDK else TEMPLATE_MIN_SDK\n        val min = (minRequested ?: TEMPLATE_MIN_SDK)\n            .coerceIn(floor, target)",
+        "val min = (minRequested ?: TEMPLATE_MIN_SDK)\n            .coerceIn(TEMPLATE_MIN_SDK, target)",
     )
     t = t.replace(
-        "val floor = if (requested < TEMPLATE_MIN_SDK) GECKO_LOW_MIN_SDK else TEMPLATE_MIN_SDK\\n        return requested.coerceIn(floor, effectiveTargetSdk)",
+        "val floor = if (requested < TEMPLATE_MIN_SDK) GECKO_LOW_MIN_SDK else TEMPLATE_MIN_SDK\n        return requested.coerceIn(floor, effectiveTargetSdk)",
         "return requested.coerceIn(TEMPLATE_MIN_SDK, effectiveTargetSdk)",
     )
     if "const val TEMPLATE_MIN_SDK = 21" not in t or "listOf(21, 22, 23" not in t:
