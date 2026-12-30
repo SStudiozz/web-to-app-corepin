@@ -14,3 +14,8 @@ GitHub → **Actions** → **Build CorePin APKs** → **Run workflow**
 Then download the APK artifacts from the run.
 
 Upstream project remains as published by shiaho777.
+
+
+## MobileMoE-M Android runner
+
+An isolated GitHub Actions workflow builds the ARM64 ExecuTorch runner for the MobileMoE-M-PTE model. It does not modify the CorePin APK build. See [Build MobileMoE-M Android Runner](.github/workflows/build-mobilemoe-runner.yml).
