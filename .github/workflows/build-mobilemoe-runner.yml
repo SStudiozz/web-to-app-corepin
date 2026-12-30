@@ -1,0 +1,159 @@
+name: Build MobileMoE-M Android Runner
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobilemoe-runner
+  cancel-in-progress: false
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ANDROID_ABI: arm64-v8a
+      ANDROID_PLATFORM: android-23
+      ANDROID_NDK_VERSION: 28.2.13676358
+      EXECUTORCH_VERSION: v1.6.0
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
+      GRADLE_OPTS: -Dorg.gradle.daemon=false
+    steps:
+      - name: Checkout isolated MobileMoE branch
+        uses: actions/checkout@v4
+        with:
+          ref: mobilemoe-runner
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install CPU PyTorch and ExecuTorch build tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install executorch==1.6.0 "cmake==3.31.10" ninja
+
+      - name: Set up Android SDK and NDK r28c
+        uses: android-actions/setup-android@v3
+      - name: Install Android NDK
+        run: |
+          sdkmanager --install "platform-tools" "ndk;28.2.13676358"
+          echo "ANDROID_NDK=$ANDROID_SDK_ROOT/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Clone matching ExecuTorch source
+        run: |
+          git clone --depth 1 --branch "$EXECUTORCH_VERSION" --recursive https://github.com/pytorch/executorch.git executorch
+          git -C executorch submodule update --init --recursive
+
+      - name: Configure and build ExecuTorch Android runtime with MobileMoE kernels
+        working-directory: executorch
+        run: |
+          TORCH_CMAKE="$(python -c 'import torch; print(torch.utils.cmake_prefix_path)')"
+          TORCH_LIB="$(python -c 'import torch, pathlib; print(pathlib.Path(torch.__file__).parent / "lib" / "libtorch.so")')"
+
+          cmake \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="$ANDROID_ABI" \
+            -DANDROID_PLATFORM="$ANDROID_PLATFORM" \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/executorch/cmake-out-android" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPYTHON_EXECUTABLE="$(command -v python)" \
+            -DEXECUTORCH_BUILD_EXTENSION_DATA_LOADER=ON \
+            -DEXECUTORCH_BUILD_EXTENSION_FLAT_TENSOR=ON \
+            -DEXECUTORCH_BUILD_EXTENSION_MODULE=ON \
+            -DEXECUTORCH_BUILD_EXTENSION_TENSOR=ON \
+            -DEXECUTORCH_BUILD_EXTENSION_NAMED_DATA_MAP=ON \
+            -DEXECUTORCH_BUILD_EXTENSION_LLM=ON \
+            -DEXECUTORCH_BUILD_EXTENSION_LLM_RUNNER=ON \
+            -DEXECUTORCH_ENABLE_LOGGING=1 \
+            -DEXECUTORCH_BUILD_XNNPACK=ON \
+            -DEXECUTORCH_BUILD_KERNELS_OPTIMIZED=ON \
+            -DEXECUTORCH_BUILD_KERNELS_QUANTIZED=ON \
+            -DEXECUTORCH_BUILD_KERNELS_LLM=ON \
+            -DEXECUTORCH_BUILD_KERNELS_TORCHAO=ON \
+            -DEXECUTORCH_BUILD_KERNELS_LLM_QUANTIZED_MOE_OPTIMIZED=ON \
+            -DTorch_DIR="$TORCH_CMAKE/Torch" \
+            -DCaffe2_DIR="$TORCH_CMAKE/Caffe2" \
+            -DTORCH_LIBRARY="$TORCH_LIB" \
+            -B cmake-out-android .
+
+          cmake --build cmake-out-android --parallel 4 --target install --config Release
+
+      - name: Build llama_main for Android
+        working-directory: executorch
+        run: |
+          cmake \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI="$ANDROID_ABI" \
+            -DANDROID_PLATFORM="$ANDROID_PLATFORM" \
+            -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/executorch/cmake-out-android" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DPYTHON_EXECUTABLE="$(command -v python)" \
+            -DEXECUTORCH_BUILD_XNNPACK=ON \
+            -DEXECUTORCH_BUILD_KERNELS_OPTIMIZED=ON \
+            -DEXECUTORCH_BUILD_KERNELS_QUANTIZED=ON \
+            -DEXECUTORCH_BUILD_KERNELS_LLM=ON \
+            -DSUPPORT_REGEX_LOOKAHEAD=ON \
+            -B cmake-out-android/examples/models/llama \
+            examples/models/llama
+
+          cmake --build cmake-out-android/examples/models/llama --parallel 4 --config Release
+
+      - name: Package ARM64 runner and runtime libraries
+        working-directory: executorch
+        run: |
+          set -eux
+          RUNNER="cmake-out-android/examples/models/llama/llama_main"
+          test -x "$RUNNER"
+          mkdir -p "$GITHUB_WORKSPACE/dist/mobilemoe-runner/lib"
+          cp "$RUNNER" "$GITHUB_WORKSPACE/dist/mobilemoe-runner/llama_main"
+          if [ -d cmake-out-android/lib ]; then
+            cp -a cmake-out-android/lib/. "$GITHUB_WORKSPACE/dist/mobilemoe-runner/lib/"
+          fi
+          cat > "$GITHUB_WORKSPACE/dist/mobilemoe-runner/run.sh" <<'EOF'
+          #!/system/bin/sh
+          HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$HERE/lib:${LD_LIBRARY_PATH:-}"
+          exec "$HERE/llama_main" "$@"
+          EOF
+          chmod +x "$GITHUB_WORKSPACE/dist/mobilemoe-runner/run.sh"
+          cat > "$GITHUB_WORKSPACE/dist/mobilemoe-runner/README.txt" <<'EOF'
+          MobileMoE-M-PTE Android ARM64 runner
+          ====================================
+
+          This bundle contains the arm64-v8a llama_main runner and the
+          ExecuTorch runtime libraries built with the MobileMoE INT4 and
+          quantized-MoE kernels.
+
+          The model and tokenizer files are NOT included. Keep your own
+          model.pte, tokenizer.json, tokenizer_config.json and
+          special_tokens_map.json in the same folder as this bundle.
+
+          Run from an Android shell that can execute native arm64 binaries:
+            chmod +x run.sh
+            ./run.sh --model_path model.pte --tokenizer_path . \
+              --prompt_file prompt.txt --temperature 0 \
+              --max_new_tokens 256 --cpu_threads 4
+
+          Build target: arm64-v8a, Android API 23, ExecuTorch 1.6.0.
+          EOF
+          cd "$GITHUB_WORKSPACE/dist"
+          zip -qr mobilemoe-m-android-arm64.zip mobilemoe-runner
+          file mobilemoe-runner/llama_main
+          readelf -h mobilemoe-runner/llama_main | grep -E 'Class:|Machine:'
+
+      - name: Upload Android ARM64 runner
+        uses: actions/upload-artifact@v4
+        with:
+          name: mobilemoe-m-android-arm64
+          path: |
+            dist/mobilemoe-m-android-arm64.zip
+            dist/mobilemoe-runner/README.txt
+          if-no-files-found: error
+          retention-days: 14
