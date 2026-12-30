@@ -2,6 +2,8 @@ name: Build MobileMoE-M Android Runner
 
 on:
   workflow_dispatch:
+  push:
+    branches: [mobilemoe-runner]
 
 permissions:
   contents: read
