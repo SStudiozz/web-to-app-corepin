@@ -84,7 +84,7 @@ jobs:
             :shell:assembleRelease \
             :app:assembleStandardRelease
 
-      - name: Resign APKs with fixed corepin key
+      - name: Resign APKs with fixed corepin key (strip META-INF only)
         working-directory: upstream
         run: |
           set -euo pipefail
@@ -94,20 +94,32 @@ jobs:
           KS="${PWD}/signing/corepin-release.keystore"
           mkdir -p signed-out
 
+          # IMPORTANT: do NOT unzip/rezip the whole APK.
+          # Full rezip with zip -0 ballooned size and broke class loading
+          # (NoClassDefFoundError on kotlinx.coroutines / Compose).
+          # Only delete META-INF signature entries, zipalign, then apksigner.
           resign() {
             local src="$1"
             local dst="$2"
-            echo "=== resigning $(basename "$src") -> $(basename "$dst") ==="
-            local tmpdir
-            tmpdir=$(mktemp -d)
-            unzip -q "$src" -d "$tmpdir"
-            rm -rf "$tmpdir/META-INF"
-            local unsigned="${dst}.unsigned.apk"
-            (cd "$tmpdir" && zip -q -r -0 "$unsigned" .)
-            rm -rf "$tmpdir"
-            local aligned="${dst}.aligned"
-            "$ZIPALIGN" -f -p 4 "$unsigned" "$aligned"
-            rm -f "$unsigned"
+            echo "=== resign $(basename "$src") -> $(basename "$dst") ==="
+            local work="${dst}.work.apk"
+            cp -f "$src" "$work"
+
+            # Remove only signature files; keep the rest of the archive intact
+            # (compression, entry order, resources.arsc, dex).
+            zip -d "$work" \
+              'META-INF/*.SF' \
+              'META-INF/*.RSA' \
+              'META-INF/*.DSA' \
+              'META-INF/*.EC' \
+              'META-INF/MANIFEST.MF' \
+              'META-INF/SIG-*' \
+              2>/dev/null || true
+
+            local aligned="${dst}.aligned.apk"
+            "$ZIPALIGN" -f -p 4 "$work" "$aligned"
+            rm -f "$work"
+
             "$APKSIGNER" sign \
               --ks "$KS" \
               --ks-pass "pass:${COREPIN_STORE_PASS}" \
@@ -119,12 +131,16 @@ jobs:
               --out "$dst" \
               "$aligned"
             rm -f "$aligned"
+
             "$APKSIGNER" verify --verbose "$dst"
             "$APKSIGNER" verify --print-certs "$dst" | grep -E 'SHA-256|Signer' || true
+            echo "size: $(wc -c < "$dst") bytes"
           }
 
           SHELL_SRC=$(ls shell/build/outputs/apk/release/*.apk | head -1)
           APP_SRC=$(ls app/build/outputs/apk/standard/release/*.apk | head -1)
+          echo "shell src size: $(wc -c < "$SHELL_SRC")"
+          echo "app src size: $(wc -c < "$APP_SRC")"
           resign "$SHELL_SRC" "${PWD}/signed-out/shell-release.apk"
           resign "$APP_SRC" "${PWD}/signed-out/webtoapp-standard-release.apk"
           ls -la signed-out/
