@@ -25,69 +25,8 @@ jobs:
       - name: Checkout patch repo
         uses: actions/checkout@v4
 
-      - name: Restore full apply script + WebView renderer hook
-        run: |
-          set -euo pipefail
-          # Recover complete apply script (a truncated copy was committed by mistake)
-          curl -fsSL \
-            "https://raw.githubusercontent.com/SStudiozz/web-to-app-corepin/af4418609652a01bb7117ac932ba35f2bcc507fd/scripts/apply_core_pin.py" \
-            -o scripts/apply_core_pin.py
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("scripts/apply_core_pin.py")
-          t = p.read_text()
-          if "patch_webview_renderer_crash" not in t:
-              fn = '''
-def patch_webview_renderer_crash():
-    p = ROOT / "app/src/main/java/com/webtoapp/ui/shell/ShellWebViewCallbacks.kt"
-    if not p.exists():
-        print("WARN ShellWebViewCallbacks missing")
-        return
-    t = p.read_text()
-    if "CrashReportHandler.reportWebViewRendererGone" in t:
-        print("webview renderer already wired")
-        return
-    old = """        override fun onRenderProcessGone(webView: WebView, didCrash: Boolean) {
-            AppLogger.w("ShellActivity", "Render process gone (crash=$didCrash)")
-            updateError(null)
-            onWebViewRetired(webView)
-        }"""
-    new = """        override fun onRenderProcessGone(webView: WebView, didCrash: Boolean) {
-            AppLogger.w("ShellActivity", "Render process gone (crash=$didCrash)")
-            try {
-                com.webtoapp.core.crash.CrashReportHandler.reportWebViewRendererGone(
-                    didCrash,
-                    "WebView renderer process gone (GPU/GL/Chromium)"
-                )
-            } catch (_: Throwable) {
-            }
-            updateError(null)
-            onWebViewRetired(webView)
-        }"""
-    if old not in t:
-        print("WARN onRenderProcessGone not found")
-        return
-    p.write_text(t.replace(old, new, 1))
-    print("webview renderer crash -> report.txt")
-'''
-              t = t.replace("def force_ha(manifest: Path):", fn + "\ndef force_ha(manifest: Path):", 1)
-          if "patch_webview_renderer_crash()" not in t:
-              t = t.replace(
-                  "    patch_shell_crash_handler()\n",
-                  "    patch_shell_crash_handler()\n    patch_webview_renderer_crash()\n",
-                  1,
-              )
-          # Keep CorePinNative / crash JNI
-          if "com.webtoapp.core.corepin" not in t:
-              t = t.replace(
-                  '-keep class com.webtoapp.core.crash.** { *; }\n',
-                  '-keep class com.webtoapp.core.crash.** { *; }\n'
-                  '-keep class com.webtoapp.core.corepin.** { *; }\n'
-                  '-keepclasseswithmembernames class * { native <methods>; }\n',
-              )
-          p.write_text(t)
-          print("apply script ready", p.stat().st_size)
-          PY
+      - name: Restore full apply script
+        run: python3 scripts/restore_apply.py
 
       - name: Clone WebToApp v3.1.1
         run: git clone --depth 1 --branch v3.1.1 https://github.com/shiaho777/web-to-app.git upstream
@@ -153,7 +92,7 @@ def patch_webview_renderer_crash():
             :shell:assembleRelease \
             :app:assembleStandardRelease
 
-      - name: Resign APKs with fixed corepin key (strip META-INF only)
+      - name: Resign APKs with fixed corepin key
         working-directory: upstream
         run: |
           set -euo pipefail
@@ -193,8 +132,6 @@ def patch_webview_renderer_crash():
 
           SHELL_SRC=$(ls shell/build/outputs/apk/release/*.apk | head -1)
           APP_SRC=$(ls app/build/outputs/apk/standard/release/*.apk | head -1)
-          echo "shell src size: $(wc -c < "$SHELL_SRC")"
-          echo "app src size: $(wc -c < "$APP_SRC")"
           resign "$SHELL_SRC" "${PWD}/signed-out/shell-release.apk"
           resign "$APP_SRC" "${PWD}/signed-out/webtoapp-standard-release.apk"
           ls -la signed-out/
