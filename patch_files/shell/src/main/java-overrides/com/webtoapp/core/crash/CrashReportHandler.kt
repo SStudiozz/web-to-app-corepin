@@ -8,8 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
-import android.util.Log
-import com.webtoapp.core.corepin.CorePinNative
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
@@ -22,13 +20,14 @@ import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Cheap multi-source crash reporter for exported shell APKs.
+ * Report-only crash logger for exported shell APKs.
  *
- * Sources: JVM uncaught, native signals (libcr_core_pin), WebView renderer death.
+ * Sources: JVM uncaught exceptions + WebView renderer death.
+ * Does NOT install process-wide native signal handlers (those fight ART,
+ * debuggerd, and Chromium on many OEMs and can cause instant process death).
+ *
  * Writes Downloads/report.txt (+ filesDir backup). One-shot. No polling.
  * 30s soft window; hard crashes always report when enabled.
- *
- * Hot path cost: zero until a crash/report call. Install is O(1) handler wiring.
  */
 object CrashReportHandler {
     private const val TAG = "WTACrashReport"
@@ -40,7 +39,6 @@ object CrashReportHandler {
 
     @Volatile private var installed = false
     @Volatile private var appCtx: Context? = null
-    /** Deadline (elapsedRealtime) after which soft events are ignored. 0 = not armed. */
     @Volatile private var softDeadlineElapsed = 0L
     private val wroteOnce = AtomicBoolean(false)
 
@@ -77,11 +75,6 @@ object CrashReportHandler {
                         } catch (_: Throwable) {
                         }
                     }
-                }
-
-                try {
-                    installNative(ctx)
-                } catch (_: Throwable) {
                 }
 
                 try {
@@ -136,31 +129,6 @@ object CrashReportHandler {
             }
             sb.append("\n=== End of report ===\n")
             writeAll(ctx, sb.toString())
-        } catch (_: Throwable) {
-        }
-    }
-
-    private fun installNative(ctx: Context) {
-        val paths = ArrayList<String>(4)
-        try {
-            paths.add(File(ctx.filesDir, REPORT_NAME).absolutePath)
-        } catch (_: Throwable) {
-        }
-        try {
-            ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let {
-                paths.add(File(it, REPORT_NAME).absolutePath)
-            }
-        } catch (_: Throwable) {
-        }
-        try {
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.let {
-                paths.add(File(it, REPORT_NAME).absolutePath)
-            }
-        } catch (_: Throwable) {
-        }
-        if (paths.isEmpty()) return
-        try {
-            CorePinNative.installCrashHandler(paths.toTypedArray())
         } catch (_: Throwable) {
         }
     }
