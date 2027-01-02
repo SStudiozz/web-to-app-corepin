@@ -6,7 +6,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "apply_core_pin.py"
-# Known-good full apply with core pin + minSdk 21 + models/ui/mapper
 URL = (
     "https://raw.githubusercontent.com/SStudiozz/web-to-app-corepin/"
     "af4418609652a01bb7117ac932ba35f2bcc507fd/scripts/apply_core_pin.py"
@@ -76,28 +75,58 @@ def patch_webview_renderer_crash():
     t = t[:start] + new_body + t[i:]
     p.write_text(t)
     print("webview renderer crash -> report.txt")
+
+
+def patch_webview_manager_crash():
+    p = ROOT / "app/src/main/java/com/webtoapp/core/webview/WebViewManager.kt"
+    if not p.exists():
+        print("WARN WebViewManager missing")
+        return
+    t = p.read_text()
+    if "reportWebViewRendererGone" in t:
+        print("WebViewManager crash report already wired")
+        return
+    needle = "                    callbacks.onRenderProcessGone(view, didCrash)"
+    if needle not in t:
+        print("WARN WebViewManager call site missing")
+        return
+    inject = (
+        "                    try {\n"
+        "                        com.webtoapp.core.crash.CrashReportHandler.reportWebViewRendererGone(\n"
+        "                            didCrash,\n"
+        "                            \"WebViewManager onRenderProcessGone\"\n"
+        "                        )\n"
+        "                    } catch (_: Throwable) {\n"
+        "                    }\n"
+        "                    callbacks.onRenderProcessGone(view, didCrash)"
+    )
+    p.write_text(t.replace(needle, inject, 1))
+    print("WebViewManager crash report wired")
 """
 
 def main() -> None:
     data = urllib.request.urlopen(URL, timeout=60).read().decode()
     t = data
-    # Inject robust webview + app mirror if missing
     if "def ensure_crash_in_app" not in t:
         if "def force_ha(" in t:
             t = t.replace("def force_ha(", EXTRA + "\ndef force_ha(", 1)
         else:
             t = t.replace("def main():", EXTRA + "\ndef main():", 1)
-    # Wire calls in main
-    if "patch_webview_renderer_crash()" not in t:
+    for call in (
+        "ensure_crash_in_app()",
+        "patch_webview_renderer_crash()",
+        "patch_webview_manager_crash()",
+    ):
+        if call not in t.split("def main")[-1]:
+            t = t.replace(
+                "    patch_shell_crash_handler()\n",
+                "    patch_shell_crash_handler()\n    " + call + "\n",
+                1,
+            )
+    while "    patch_shell_crash_handler()\n    patch_shell_crash_handler()\n" in t:
         t = t.replace(
+            "    patch_shell_crash_handler()\n    patch_shell_crash_handler()\n",
             "    patch_shell_crash_handler()\n",
-            "    patch_shell_crash_handler()\n    ensure_crash_in_app()\n    patch_webview_renderer_crash()\n",
-            1,
-        )
-    elif "ensure_crash_in_app()" not in t:
-        t = t.replace(
-            "    patch_shell_crash_handler()\n",
-            "    patch_shell_crash_handler()\n    ensure_crash_in_app()\n",
             1,
         )
     if "com.webtoapp.core.corepin" not in t:
@@ -113,8 +142,9 @@ def main() -> None:
     assert "enableCorePinning" in text, "missing core pin"
     assert "patch_shell_crash_handler" in text, "missing crash handler"
     assert "patch_webview_renderer_crash" in text, "missing webview crash"
+    assert "patch_webview_manager_crash" in text, "missing manager crash"
     print("wrote", OUT, "bytes", OUT.stat().st_size)
-    print("OK full apply: core-pin + minSdk21 + crash")
+    print("OK full apply: core-pin + minSdk21 + crash (callbacks + WebViewManager)")
 
 if __name__ == "__main__":
     main()
