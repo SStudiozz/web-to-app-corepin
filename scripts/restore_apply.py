@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Download last known-good apply_core_pin.py and inject robust WebView renderer crash hook."""
 from __future__ import annotations
+import re
 import urllib.request
 from pathlib import Path
 
@@ -11,10 +12,10 @@ URL = (
     "af4418609652a01bb7117ac932ba35f2bcc507fd/scripts/apply_core_pin.py"
 )
 
+# This block is injected into apply_core_pin.py as source code.
 FN = r'''
 def patch_webview_renderer_crash():
     """Log WebView/GPU renderer death to report.txt — robust match on any body."""
-    import re as _re
     p = ROOT / "app/src/main/java/com/webtoapp/ui/shell/ShellWebViewCallbacks.kt"
     if not p.exists():
         print("WARN ShellWebViewCallbacks missing")
@@ -37,14 +38,12 @@ def patch_webview_renderer_crash():
         "            onWebViewRetired(webView)\n"
         "        }"
     )
-    # Match any onRenderProcessGone override regardless of body whitespace
-    pat = _re.compile(
+    pat = re.compile(
         r"        override fun onRenderProcessGone\\s*\\(\\s*webView:\\s*WebView\\s*,\\s*didCrash:\\s*Boolean\\s*\\)\\s*\\{.*?^\\s*\\}",
-        _re.M | _re.S,
+        re.M | re.S,
     )
     m = pat.search(t)
     if not m:
-        # last-resort: inject before the closing of the object if method missing
         if "onRenderProcessGone" not in t:
             anchor = "    }\\n}"
             if anchor in t:
@@ -59,17 +58,17 @@ def patch_webview_renderer_crash():
     print("webview renderer crash -> report.txt")
 '''
 
+
 def main() -> None:
     data = urllib.request.urlopen(URL, timeout=60).read().decode()
     t = data
-    # Always replace or inject the robust version of the function
     if "def patch_webview_renderer_crash" in t:
-        t = __import__("re").sub(
+        t = re.sub(
             r"\\ndef patch_webview_renderer_crash\\(\\):.*?(?=\\ndef |\\nif __name__|\\Z)",
             "\\n" + FN.strip() + "\\n\\n",
             t,
             count=1,
-            flags=__import__("re").S,
+            flags=re.S,
         )
     else:
         t = t.replace("def force_ha(manifest: Path):", FN + "\\ndef force_ha(manifest: Path):", 1)
@@ -88,6 +87,7 @@ def main() -> None:
         )
     OUT.write_text(t)
     print("wrote", OUT, "bytes", OUT.stat().st_size)
+
 
 if __name__ == "__main__":
     main()
