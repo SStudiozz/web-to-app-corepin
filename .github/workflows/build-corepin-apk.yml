@@ -39,9 +39,9 @@ jobs:
           test -f upstream/shell/src/main/java-overrides/com/webtoapp/core/corepin/CorePinNative.kt
           test -f upstream/app/src/main/cpp/core_pin.cpp
           grep -n CrashReportHandler upstream/shell/src/main/java-overrides/com/webtoapp/WebToAppApplication.kt
-          grep -n reportWebViewRendererGone upstream/app/src/main/java/com/webtoapp/ui/shell/ShellWebViewCallbacks.kt || true
+          grep -n reportWebViewRendererGone upstream/app/src/main/java/com/webtoapp/ui/shell/ShellWebViewCallbacks.kt
+          grep -n reportWebViewRendererGone upstream/app/src/main/java/com/webtoapp/core/webview/WebViewManager.kt
           grep -n nativeInstallCrashHandler upstream/app/src/main/cpp/core_pin.cpp
-          # Mirror crash handler into app so builder can compile ShellWebViewCallbacks
           mkdir -p upstream/app/src/main/java/com/webtoapp/core/crash
           cp -f upstream/shell/src/main/java-overrides/com/webtoapp/core/crash/CrashReportHandler.kt \
             upstream/app/src/main/java/com/webtoapp/core/crash/CrashReportHandler.kt
@@ -166,6 +166,8 @@ jobs:
           echo OK CrashReportHandler in dex
           strings /tmp/apkcheck/classes*.dex | grep -q CorePinNative
           echo OK CorePinNative in dex
+          strings /tmp/apkcheck/classes*.dex | grep -q reportWebViewRendererGone
+          echo OK reportWebViewRendererGone in dex
           find /tmp/apkcheck -name 'libcr_core_pin.so' | grep .
           echo OK libcr_core_pin.so packaged
 
