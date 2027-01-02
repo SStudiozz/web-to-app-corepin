@@ -208,21 +208,30 @@ class CrCorePinBridge {
     }
 
     @JavascriptInterface
-    fun assignWorkersToRanked(workerIndicesCsv: String): String = try {
-        if (!CorePinNative.ensureLoaded()) return """{"ok":false,"reason":"native"}"""
-        val scan = JSONObject(CorePinNative.scanOrEmpty())
-        val ranked = scan.optJSONArray("ranked") ?: return """{"ok":false,"reason":"no_ranked"}"""
-        val workers = workerIndicesCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
-        if (workers.isEmpty()) return """{"ok":false,"reason":"no_workers"}"""
-        val assigned = org.json.JSONArray()
-        workers.forEachIndexed { i, wIdx ->
-            val core = ranked.optInt(i % ranked.length(), 0)
-            pinWorkerToCore(wIdx, core)
-            assigned.put(JSONObject().put("worker", wIdx).put("core", core))
+    fun assignWorkersToRanked(workerIndicesCsv: String): String {
+        return try {
+            if (!CorePinNative.ensureLoaded()) {
+                return """{"ok":false,"reason":"native"}"""
+            }
+            val scan = JSONObject(CorePinNative.scanOrEmpty())
+            val ranked = scan.optJSONArray("ranked")
+            if (ranked == null) {
+                return """{"ok":false,"reason":"no_ranked"}"""
+            }
+            val workers = workerIndicesCsv.split(",").mapNotNull { it.trim().toIntOrNull() }
+            if (workers.isEmpty()) {
+                return """{"ok":false,"reason":"no_workers"}"""
+            }
+            val assigned = org.json.JSONArray()
+            workers.forEachIndexed { i, wIdx ->
+                val core = ranked.optInt(i % ranked.length(), 0)
+                pinWorkerToCore(wIdx, core)
+                assigned.put(JSONObject().put("worker", wIdx).put("core", core))
+            }
+            JSONObject().put("ok", true).put("assigned", assigned).toString()
+        } catch (t: Throwable) {
+            """{"ok":false,"error":"${t.message}"}"""
         }
-        JSONObject().put("ok", true).put("assigned", assigned).toString()
-    } catch (t: Throwable) {
-        """{"ok":false,"error":"${t.message}"}"""
     }
 
     companion object {
