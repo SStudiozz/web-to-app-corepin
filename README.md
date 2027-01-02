@@ -8,6 +8,7 @@ Patch repo for **[shiaho777/web-to-app](https://github.com/shiaho777/web-to-app)
 - **Advanced WebView UI toggles**: Performance core pin + Hardware acceleration (defaults **on**)
 - **Hardware acceleration** on shell/app manifests for exported & builder APKs
 - Wired in **ShellActivity** + **WebViewActivity**
+- **Crash report for exported APKs**: on any uncaught exception (even ~1ms after launch), writes full failure details to **Downloads/report.txt** (MediaStore + legacy + app-private backup). Zero cost when not crashing.
 
 ## Build APKs
 GitHub → **Actions** → **Build CorePin APKs** → **Run workflow**  

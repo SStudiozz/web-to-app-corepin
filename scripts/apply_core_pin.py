@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch WebToApp v3.1.1: core-pin, v2.7.7 perf options, free permissions, minSdk 21."""
+"""Patch WebToApp v3.1.1: core-pin, v2.7.7 perf options, free permissions, minSdk 21, crash report."""
 from __future__ import annotations
 import re, shutil, sys
 from pathlib import Path
@@ -179,8 +179,6 @@ def patch_mapper():
     p = ROOT / "app/src/main/java/com/webtoapp/core/apkbuilder/ApkConfigMapper.kt"
     t = p.read_text()
 
-    # The performance sub-options belong to ApkExportConfig, not WebViewConfig.
-    # Thread the one required flag through the mapper explicitly.
     old_sig = """internal fun buildExportInjectScripts(
     config: com.webtoapp.data.model.WebViewConfig,
     context: Context?
@@ -249,8 +247,6 @@ def patch_permissions():
     print("permissions free toggle")
 
 def patch_minsdk():
-    # The exported APK is built from the shell template, not the builder app.
-    # Lower the shell template itself so the packed manifest and DEX agree.
     shell_gradle = ROOT / "shell/build.gradle.kts"
     shell_text = shell_gradle.read_text()
     match = re.search(r"(defaultConfig\s*\{.*?\bminSdk\s*=\s*)23(\b)", shell_text, re.S)
@@ -258,7 +254,6 @@ def patch_minsdk():
         shell_text = shell_text[:match.start()] + match.group(1) + "21" + match.group(2) + shell_text[match.end():]
         shell_gradle.write_text(shell_text)
         print("export shell minSdk 21")
-        # API 21-compatible versions: newer releases raised their minSdk.
         shell_text = shell_text.replace(
             "com.google.android.material:material:1.14.0",
             "com.google.android.material:material:1.13.0",
@@ -273,8 +268,6 @@ def patch_minsdk():
     elif not re.search(r"defaultConfig\s*\{.*?\bminSdk\s*=\s*21\b", shell_text, re.S):
         raise SystemExit("shell defaultConfig minSdk 23/21 not found; refusing manifest-only downgrade")
 
-    # The BOM does not override an explicit material3 version. Pin the shell's
-    # direct Material3 dependency as well as its BOM to the API-21-compatible line.
     material3_new = 'implementation("androidx.compose.material3:material3:1.5.0-alpha17")'
     material3_api21 = 'implementation("androidx.compose.material3:material3:1.3.2")'
     if material3_new in shell_text:
@@ -291,8 +284,6 @@ def patch_minsdk():
     elif compose_bom_api21 not in shell_text:
         raise SystemExit("shell Compose BOM 2026.06.01/2025.04.01 not found; refusing unverified downgrade")
 
-    # Cronet 143 requires API 23. Pin the exported shell to the known API-21
-    # compatible Cronet 113 line; leave the builder app dependency untouched.
     cronet_143 = "org.chromium.net:cronet-embedded:143.7445.0"
     cronet_113 = "org.chromium.net:cronet-embedded:113.5672.61"
     if cronet_143 in shell_text:
@@ -331,12 +322,10 @@ def patch_minsdk():
     p.write_text(t)
     print("export minSdk choices/default 21")
 
-
 def patch_shell_ui_gradle():
     p = ROOT / "shell/build.gradle.kts"
     t = p.read_text()
     task = """\nval downgradeShellUiForMaterial3Compat by tasks.registering(Exec::class) {\n    description = \"Downgrades generated shell UI sources to the API-compatible Material3 1.3.x surface.\"\n    group = \"build\"\n    dependsOn(syncShellRuntimeSources)\n    workingDir = rootProject.projectDir\n    commandLine(\"python3\", \"scripts/downgrade_shell_ui.py\", layout.buildDirectory.dir(\"generated/shellRuntimeSrc\").get().asFile.absolutePath)\n}\ntasks.named(\"preBuild\") { dependsOn(downgradeShellUiForMaterial3Compat) }\n"""
-    # Insert the generated-source compatibility task once, after runtime sync tasks exist.
     if "downgradeShellUiForMaterial3Compat" not in t:
         t = t.rstrip() + "\n" + task + "\n"
         p.write_text(t)
@@ -374,6 +363,74 @@ def patch_webview_activity():
     p.write_text(t.replace(old, new, 1))
     print("WebViewActivity")
 
+def patch_shell_crash_handler():
+    """Install early uncaught-exception reporter in exported shell Application."""
+    p = ROOT / "shell/src/main/java-overrides/com/webtoapp/WebToAppApplication.kt"
+    if not p.exists():
+        raise SystemExit("shell WebToAppApplication.kt missing")
+    t = p.read_text()
+    if "CrashReportHandler" in t:
+        print("shell crash handler already patched")
+        return
+
+    # Ensure import
+    if "import com.webtoapp.core.crash.CrashReportHandler" not in t:
+        t = t.replace(
+            "import com.webtoapp.core.webview.WebViewMemoryTrimmer\n",
+            "import com.webtoapp.core.webview.WebViewMemoryTrimmer\n"
+            "import com.webtoapp.core.crash.CrashReportHandler\n",
+            1,
+        )
+
+    # attachBaseContext — earliest possible install (before onCreate)
+    if "override fun attachBaseContext" not in t:
+        insert = """
+    override fun attachBaseContext(base: android.content.Context) {
+        super.attachBaseContext(base)
+        // Install crash reporter ASAP so even failures 1ms into startup are captured
+        try {
+            CrashReportHandler.install(this)
+        } catch (_: Throwable) {
+        }
+    }
+
+"""
+        anchor = "    override fun onCreate() {"
+        if anchor not in t:
+            raise SystemExit("shell onCreate anchor missing")
+        t = t.replace(anchor, insert + anchor, 1)
+    else:
+        # Already has attachBaseContext — inject install call
+        if "CrashReportHandler.install" not in t:
+            t = t.replace(
+                "super.attachBaseContext(base)",
+                "super.attachBaseContext(base)\n"
+                "        try { CrashReportHandler.install(this) } catch (_: Throwable) {}",
+                1,
+            )
+
+    # Also re-affirm in onCreate (harmless; install is idempotent)
+    if "CrashReportHandler.install(this)" not in t.split("override fun onCreate")[1][:400]:
+        t = t.replace(
+            "        super.onCreate()\n        instance = this",
+            "        super.onCreate()\n"
+            "        try { CrashReportHandler.install(this) } catch (_: Throwable) {}\n"
+            "        instance = this",
+            1,
+        )
+
+    p.write_text(t)
+    print("shell crash handler installed in Application")
+
+    # ProGuard keep so minify does not strip the handler
+    proguard = ROOT / "shell/proguard-rules.pro"
+    if proguard.exists():
+        rules = proguard.read_text()
+        keep = "\n# Crash report handler — must survive minify for exported APKs\n-keep class com.webtoapp.core.crash.CrashReportHandler { *; }\n"
+        if "CrashReportHandler" not in rules:
+            proguard.write_text(rules.rstrip() + "\n" + keep)
+            print("proguard keep CrashReportHandler")
+
 def force_ha(manifest: Path):
     t = manifest.read_text()
     app = t.find("<application")
@@ -401,6 +458,7 @@ def main():
     patch_minsdk()
     patch_shell_ui_gradle()
     patch_webview_activity()
+    patch_shell_crash_handler()
     for rel in ("shell/src/main/AndroidManifest.xml", "app/src/main/AndroidManifest.xml"):
         force_ha(ROOT / rel)
         print("HA", rel)
