@@ -30,13 +30,20 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * Writes Downloads/report.txt (+ backups). One successful write is enough
  * (no thrashing). No polling loops after install.
+ *
+ * Startup window: first 30s is "armed". After 30s of survival we relax soft
+ * (non-crash) paths. Hard crashes (JVM uncaught, native signals, didCrash
+ * renderer death) always write regardless of the window.
  */
 object CrashReportHandler {
     private const val TAG = "WTACrashReport"
     private const val REPORT_NAME = "report.txt"
+    private const val STARTUP_WINDOW_MS = 30_000L
 
     @Volatile private var installed = false
     @Volatile private var appCtx: Context? = null
+    @Volatile private var installElapsedRealtime = 0L
+    @Volatile private var relaxed = false
     private val wroteOnce = AtomicBoolean(false)
 
     fun install(context: Context?) {
@@ -52,7 +59,10 @@ object CrashReportHandler {
             synchronized(this) {
                 if (installed) return
 
-                // 1) JVM uncaught
+                installElapsedRealtime = android.os.SystemClock.elapsedRealtime()
+                relaxed = false
+
+                // 1) JVM uncaught — always armed (zero cost until crash)
                 val previous = Thread.getDefaultUncaughtExceptionHandler()
                 Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
                     try {
@@ -76,21 +86,45 @@ object CrashReportHandler {
                 } catch (_: Throwable) {
                 }
 
+                // 3) One-shot 30s timer: after survival, mark relaxed (no polling)
+                try {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (!wroteOnce.get()) {
+                            relaxed = true
+                            Log.i(TAG, "startup window closed — soft reporting relaxed")
+                        }
+                    }, STARTUP_WINDOW_MS)
+                } catch (_: Throwable) {
+                }
+
                 installed = true
-                Log.e(TAG, "handlers on: JVM + native signals + WebView renderer hook")
+                Log.e(TAG, "handlers on: JVM + native signals + WebView renderer (30s armed)")
             }
         } catch (_: Throwable) {
         }
     }
 
-    /** WebView / GPU renderer process died. didCrash=true is a real crash. */
+    /** True while still inside the 30s startup window (or never installed). */
+    private fun inStartupWindow(): Boolean {
+        if (relaxed) return false
+        val start = installElapsedRealtime
+        if (start == 0L) return true
+        return (android.os.SystemClock.elapsedRealtime() - start) < STARTUP_WINDOW_MS
+    }
+
+    /**
+     * WebView / GPU renderer process died.
+     * Always log when didCrash=true. Soft (non-crash) only during 30s window.
+     */
     fun reportWebViewRendererGone(didCrash: Boolean, detail: String? = null) {
+        if (!didCrash && !inStartupWindow()) return
         if (!didCrash && detail.isNullOrBlank()) return
         val ctx = appCtx ?: return
         try {
             val body = buildHeader(ctx, "WEBVIEW_RENDERER") +
                 "didCrash=$didCrash\n" +
                 (detail?.let { "detail=$it\n" } ?: "") +
+                "startupWindow=${inStartupWindow()}\n" +
                 "\nWebView render process is gone. " +
                 "Often GPU/GL driver fault, OOM in renderer, or Chromium crash.\n" +
                 "=== End of report ===\n"
@@ -99,8 +133,11 @@ object CrashReportHandler {
         }
     }
 
-    /** Generic non-fatal / fatal event from anywhere. */
+    /** Generic non-fatal / fatal event from anywhere. Soft events skip after 30s. */
     fun reportEvent(kind: String, message: String, throwable: Throwable? = null) {
+        val hard = throwable != null || kind.contains("FATAL", ignoreCase = true) ||
+            kind.contains("NATIVE", ignoreCase = true) || kind.contains("JVM", ignoreCase = true)
+        if (!hard && !inStartupWindow()) return
         val ctx = appCtx ?: return
         try {
             val sb = StringBuilder()
@@ -117,7 +154,6 @@ object CrashReportHandler {
 
     private fun installNative(ctx: Context) {
         val paths = LinkedHashSet<String>()
-        // Prefer real filesystem paths native code can open() without MediaStore
         try {
             paths.add(File(ctx.filesDir, REPORT_NAME).absolutePath)
         } catch (_: Throwable) {
@@ -159,9 +195,7 @@ object CrashReportHandler {
     }
 
     private fun writeAll(context: Context, body: String) {
-        // Allow at most one full write storm per process lifetime (cheap)
         if (!wroteOnce.compareAndSet(false, true)) {
-            // Still try private file once more for native/webview late events if first failed hard
             try {
                 val f = File(context.filesDir, REPORT_NAME)
                 if (!f.exists() || f.length() == 0L) {
