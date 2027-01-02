@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Restore apply_core_pin.py from apXX.b64 parts."""
+"""Restore apply_core_pin.py from apNN.b64 parts only."""
 from pathlib import Path
-import base64, ast
+import base64, ast, re
 HERE = Path(__file__).resolve().parent
 OUT = HERE / "apply_core_pin.py"
-parts = sorted(HERE.glob("ap*.b64"))
+parts = sorted(
+    p for p in HERE.glob("ap*.b64")
+    if re.fullmatch(r"ap\d+\.b64", p.name)
+)
 if not parts:
-    raise SystemExit("no ap*.b64 found")
+    raise SystemExit("no apNN.b64 found")
 b64 = "".join(p.read_text().strip() for p in parts)
 data = base64.b64decode(b64.encode())
 OUT.write_bytes(data)
