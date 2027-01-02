@@ -18,6 +18,10 @@ jobs:
     timeout-minutes: 90
     env:
       GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx6g -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8
+      # Fixed consistent release key — same every run
+      COREPIN_STORE_PASS: corepin-release-2027
+      COREPIN_KEY_PASS: corepin-release-2027
+      COREPIN_KEY_ALIAS: corepin
     steps:
       - name: Checkout patch repo
         uses: actions/checkout@v4
@@ -25,6 +29,25 @@ jobs:
       - name: Clone WebToApp v3.1.1
         run: |
           git clone --depth 1 --branch v3.1.1 https://github.com/shiaho777/web-to-app.git upstream
+
+      - name: Decode fixed release keystore + write local.properties
+        run: |
+          set -euo pipefail
+          mkdir -p upstream/signing
+          base64 -d signing/corepin-release.keystore.b64 > upstream/signing/corepin-release.keystore
+          # Verify keystore loads
+          keytool -list -keystore upstream/signing/corepin-release.keystore \
+            -storepass "$COREPIN_STORE_PASS" -alias "$COREPIN_KEY_ALIAS"
+          # App module reads release signing from local.properties
+          cat > upstream/local.properties <<EOF
+sdk.dir=$ANDROID_HOME
+signing.storeFile=signing/corepin-release.keystore
+signing.storePassword=$COREPIN_STORE_PASS
+signing.keyAlias=$COREPIN_KEY_ALIAS
+signing.keyPassword=$COREPIN_KEY_PASS
+EOF
+          echo "local.properties signing configured"
+          cat upstream/local.properties
 
       - name: Apply core-pin patch
         run: |
@@ -57,28 +80,92 @@ jobs:
             "cmake;3.22.1" \
             "ndk;28.2.13676358"
 
-      - name: Clean + build standardRelease APK (forces shell template rebuild)
+      - name: Clean + build APKs (app uses fixed keystore via local.properties)
         working-directory: upstream
         run: |
           chmod +x gradlew
-          # CRITICAL: previous run left shell UP-TO-DATE from cache without crash handler.
-          # Clean shell + app so webview_shell.apk asset is regenerated with the handler.
+          # Re-write local.properties after Android setup so sdk.dir is correct
+          cat > local.properties <<EOF
+sdk.dir=${ANDROID_HOME}
+signing.storeFile=signing/corepin-release.keystore
+signing.storePassword=${COREPIN_STORE_PASS}
+signing.keyAlias=${COREPIN_KEY_ALIAS}
+signing.keyPassword=${COREPIN_KEY_PASS}
+EOF
           ./gradlew --no-daemon --no-configuration-cache --no-build-cache \
             -Dkotlin.compiler.execution.strategy=in-process \
-            -PallowDebugSignedRelease=true \
             :shell:clean :app:clean \
             :shell:assembleRelease \
             :app:assembleStandardRelease
 
-      - name: Verify crash handler in shell APK dex
+      - name: Re-sign ALL APKs with fixed corepin key (guarantees consistent cert)
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS=$(ls -d ${ANDROID_HOME}/build-tools/* | sort -V | tail -1)
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          ZIPALIGN="$BUILD_TOOLS/zipalign"
+          KS="$PWD/signing/corepin-release.keystore"
+          echo "Using apksigner: $APKSIGNER"
+          echo "Keystore: $KS"
+
+          resign() {
+            local src="$1"
+            local dst="$2"
+            echo "=== resigning $src -> $dst ==="
+            local aligned="${dst}.aligned"
+            rm -f "$aligned" "$dst"
+            # strip old sig dirs so resign is clean
+            local tmpdir
+            tmpdir=$(mktemp -d)
+            unzip -q "$src" -d "$tmpdir"
+            rm -rf "$tmpdir/META-INF"
+            local unsigned="${dst}.unsigned.apk"
+            (cd "$tmpdir" && zip -q -r -0 "$unsigned" .)
+            rm -rf "$tmpdir"
+            "$ZIPALIGN" -f -p 4 "$unsigned" "$aligned"
+            rm -f "$unsigned"
+            "$APKSIGNER" sign \
+              --ks "$KS" \
+              --ks-pass "pass:$COREPIN_STORE_PASS" \
+              --ks-key-alias "$COREPIN_KEY_ALIAS" \
+              --key-pass "pass:$COREPIN_KEY_PASS" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$dst" \
+              "$aligned"
+            rm -f "$aligned"
+            "$APKSIGNER" verify --verbose "$dst"
+            echo "OK: $dst"
+          }
+
+          mkdir -p signed-out
+
+          # Shell template
+          SHELL_SRC=$(ls shell/build/outputs/apk/release/*.apk | head -1)
+          resign "$SHELL_SRC" "$PWD/signed-out/shell-release.apk"
+
+          # Builder standardRelease
+          APP_SRC=$(ls app/build/outputs/apk/standard/release/*.apk | head -1)
+          resign "$APP_SRC" "$PWD/signed-out/webtoapp-standard-release.apk"
+
+          # Print cert fingerprints so you can confirm consistency
+          echo "=== Certificate fingerprints (must match every build) ==="
+          for apk in signed-out/*.apk; do
+            echo "--- $apk ---"
+            "$APKSIGNER" verify --print-certs "$apk" | grep -E 'SHA-256|Signer' || true
+          done
+
+      - name: Verify crash handler in signed shell APK dex
         working-directory: upstream
         run: |
           set -e
-          APK=$(ls shell/build/outputs/apk/release/*.apk | head -1)
+          APK=signed-out/shell-release.apk
           echo "Checking $APK"
           mkdir -p /tmp/apkcheck
+          rm -rf /tmp/apkcheck/*
           unzip -o -q "$APK" classes*.dex -d /tmp/apkcheck
-          # strings search for class name remnant
           if strings /tmp/apkcheck/classes*.dex | grep -q "CrashReportHandler"; then
             echo "OK: CrashReportHandler found in dex"
           else
@@ -86,12 +173,11 @@ jobs:
             exit 1
           fi
 
-      - name: Upload APKs
+      - name: Upload signed APKs
         uses: actions/upload-artifact@v4
         with:
           name: corepin-apks-${{ github.run_number }}
           path: |
-            upstream/app/build/outputs/apk/standard/release/**/*.apk
-            upstream/shell/build/outputs/apk/release/**/*.apk
+            upstream/signed-out/*.apk
           if-no-files-found: error
           retention-days: 14
