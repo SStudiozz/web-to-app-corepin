@@ -25,14 +25,83 @@ jobs:
       - name: Checkout patch repo
         uses: actions/checkout@v4
 
+      - name: Restore full apply script + WebView renderer hook
+        run: |
+          set -euo pipefail
+          # Recover complete apply script (a truncated copy was committed by mistake)
+          curl -fsSL \
+            "https://raw.githubusercontent.com/SStudiozz/web-to-app-corepin/af4418609652a01bb7117ac932ba35f2bcc507fd/scripts/apply_core_pin.py" \
+            -o scripts/apply_core_pin.py
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("scripts/apply_core_pin.py")
+          t = p.read_text()
+          if "patch_webview_renderer_crash" not in t:
+              fn = '''
+def patch_webview_renderer_crash():
+    p = ROOT / "app/src/main/java/com/webtoapp/ui/shell/ShellWebViewCallbacks.kt"
+    if not p.exists():
+        print("WARN ShellWebViewCallbacks missing")
+        return
+    t = p.read_text()
+    if "CrashReportHandler.reportWebViewRendererGone" in t:
+        print("webview renderer already wired")
+        return
+    old = """        override fun onRenderProcessGone(webView: WebView, didCrash: Boolean) {
+            AppLogger.w("ShellActivity", "Render process gone (crash=$didCrash)")
+            updateError(null)
+            onWebViewRetired(webView)
+        }"""
+    new = """        override fun onRenderProcessGone(webView: WebView, didCrash: Boolean) {
+            AppLogger.w("ShellActivity", "Render process gone (crash=$didCrash)")
+            try {
+                com.webtoapp.core.crash.CrashReportHandler.reportWebViewRendererGone(
+                    didCrash,
+                    "WebView renderer process gone (GPU/GL/Chromium)"
+                )
+            } catch (_: Throwable) {
+            }
+            updateError(null)
+            onWebViewRetired(webView)
+        }"""
+    if old not in t:
+        print("WARN onRenderProcessGone not found")
+        return
+    p.write_text(t.replace(old, new, 1))
+    print("webview renderer crash -> report.txt")
+'''
+              t = t.replace("def force_ha(manifest: Path):", fn + "\ndef force_ha(manifest: Path):", 1)
+          if "patch_webview_renderer_crash()" not in t:
+              t = t.replace(
+                  "    patch_shell_crash_handler()\n",
+                  "    patch_shell_crash_handler()\n    patch_webview_renderer_crash()\n",
+                  1,
+              )
+          # Keep CorePinNative / crash JNI
+          if "com.webtoapp.core.corepin" not in t:
+              t = t.replace(
+                  '-keep class com.webtoapp.core.crash.** { *; }\n',
+                  '-keep class com.webtoapp.core.crash.** { *; }\n'
+                  '-keep class com.webtoapp.core.corepin.** { *; }\n'
+                  '-keepclasseswithmembernames class * { native <methods>; }\n',
+              )
+          p.write_text(t)
+          print("apply script ready", p.stat().st_size)
+          PY
+
       - name: Clone WebToApp v3.1.1
         run: git clone --depth 1 --branch v3.1.1 https://github.com/shiaho777/web-to-app.git upstream
 
       - name: Apply core-pin patch
         run: |
+          set -euo pipefail
           python3 scripts/apply_core_pin.py upstream
           test -f upstream/shell/src/main/java-overrides/com/webtoapp/core/crash/CrashReportHandler.kt
+          test -f upstream/shell/src/main/java-overrides/com/webtoapp/core/corepin/CorePinNative.kt
+          test -f upstream/app/src/main/cpp/core_pin.cpp
           grep -n CrashReportHandler upstream/shell/src/main/java-overrides/com/webtoapp/WebToAppApplication.kt
+          grep -n reportWebViewRendererGone upstream/app/src/main/java/com/webtoapp/ui/shell/ShellWebViewCallbacks.kt
+          grep -n nativeInstallCrashHandler upstream/app/src/main/cpp/core_pin.cpp
 
       - name: Prepare Java
         uses: actions/setup-java@v4
@@ -94,32 +163,18 @@ jobs:
           KS="${PWD}/signing/corepin-release.keystore"
           mkdir -p signed-out
 
-          # IMPORTANT: do NOT unzip/rezip the whole APK.
-          # Full rezip with zip -0 ballooned size and broke class loading
-          # (NoClassDefFoundError on kotlinx.coroutines / Compose).
-          # Only delete META-INF signature entries, zipalign, then apksigner.
           resign() {
             local src="$1"
             local dst="$2"
             echo "=== resign $(basename "$src") -> $(basename "$dst") ==="
             local work="${dst}.work.apk"
             cp -f "$src" "$work"
-
-            # Remove only signature files; keep the rest of the archive intact
-            # (compression, entry order, resources.arsc, dex).
             zip -d "$work" \
-              'META-INF/*.SF' \
-              'META-INF/*.RSA' \
-              'META-INF/*.DSA' \
-              'META-INF/*.EC' \
-              'META-INF/MANIFEST.MF' \
-              'META-INF/SIG-*' \
-              2>/dev/null || true
-
+              'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC' \
+              'META-INF/MANIFEST.MF' 'META-INF/SIG-*' 2>/dev/null || true
             local aligned="${dst}.aligned.apk"
             "$ZIPALIGN" -f -p 4 "$work" "$aligned"
             rm -f "$work"
-
             "$APKSIGNER" sign \
               --ks "$KS" \
               --ks-pass "pass:${COREPIN_STORE_PASS}" \
@@ -131,7 +186,6 @@ jobs:
               --out "$dst" \
               "$aligned"
             rm -f "$aligned"
-
             "$APKSIGNER" verify --verbose "$dst"
             "$APKSIGNER" verify --print-certs "$dst" | grep -E 'SHA-256|Signer' || true
             echo "size: $(wc -c < "$dst") bytes"
@@ -145,14 +199,18 @@ jobs:
           resign "$APP_SRC" "${PWD}/signed-out/webtoapp-standard-release.apk"
           ls -la signed-out/
 
-      - name: Verify crash handler in signed shell APK
+      - name: Verify crash handlers in signed shell APK
         working-directory: upstream
         run: |
           set -e
           mkdir -p /tmp/apkcheck
-          unzip -o -q signed-out/shell-release.apk 'classes*.dex' -d /tmp/apkcheck
+          unzip -o -q signed-out/shell-release.apk 'classes*.dex' 'lib/*/*.so' -d /tmp/apkcheck
           strings /tmp/apkcheck/classes*.dex | grep -q CrashReportHandler
           echo OK CrashReportHandler in dex
+          strings /tmp/apkcheck/classes*.dex | grep -q CorePinNative
+          echo OK CorePinNative in dex
+          find /tmp/apkcheck -name 'libcr_core_pin.so' | grep .
+          echo OK libcr_core_pin.so packaged
 
       - name: Upload signed APKs
         uses: actions/upload-artifact@v4
