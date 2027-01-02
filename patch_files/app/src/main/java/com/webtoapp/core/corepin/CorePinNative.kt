@@ -1,5 +1,6 @@
 package com.webtoapp.core.corepin
 
+/** JNI to libcr_core_pin.so — universal Hz-based core ranking (any SoC). */
 object CorePinNative {
     @Volatile private var loaded = false
 
@@ -18,17 +19,16 @@ object CorePinNative {
     external fun nativePinCurrentToPerf(): Boolean
     external fun nativePinCurrentToLittle(): Boolean
     external fun nativePinCurrentToMask(mask: Int): Boolean
+    external fun nativePinCurrentToCore(core: Int): Boolean
     external fun nativeCpuCount(): Int
-
-    /** Install native signal handlers; paths are absolute report.txt locations. */
     external fun nativeInstallCrashHandler(paths: Array<String>): Boolean
 
     fun scanOrEmpty(): String {
-        if (!ensureLoaded()) return """{"cpuCount":0,"perfCores":[],"littleCores":[],"freqs":[],"available":false}"""
+        if (!ensureLoaded()) return """{"cpuCount":0,"perfCores":[],"littleCores":[],"freqs":[],"ranked":[],"available":false,"method":"unloaded"}"""
         return try {
             nativeScanCores()
         } catch (_: Throwable) {
-            """{"cpuCount":0,"perfCores":[],"littleCores":[],"freqs":[],"available":false}"""
+            """{"cpuCount":0,"perfCores":[],"littleCores":[],"freqs":[],"ranked":[],"available":false,"method":"error"}"""
         }
     }
 
