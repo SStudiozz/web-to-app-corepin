@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch WebToApp v3.1.1: core-pin, crash report (JVM+native+WebView)."""
+"""Patch WebToApp: core-pin + crash report (JVM + native + WebView/GPU)."""
 from __future__ import annotations
 import re, shutil, sys
 from pathlib import Path
@@ -95,27 +95,37 @@ def patch_webview_renderer_crash():
     if "CrashReportHandler.reportWebViewRendererGone" in t:
         print("webview renderer already wired")
         return
-    old = """        override fun onRenderProcessGone(webView: WebView, didCrash: Boolean) {
-            AppLogger.w("ShellActivity", "Render process gone (crash=$didCrash)")
-            updateError(null)
-            onWebViewRetired(webView)
-        }"""
-    new = """        override fun onRenderProcessGone(webView: WebView, didCrash: Boolean) {
-            AppLogger.w("ShellActivity", "Render process gone (crash=$didCrash)")
-            try {
-                com.webtoapp.core.crash.CrashReportHandler.reportWebViewRendererGone(
-                    didCrash,
-                    "WebView renderer process gone (GPU/GL/Chromium)"
-                )
-            } catch (_: Throwable) {
-            }
-            updateError(null)
-            onWebViewRetired(webView)
-        }"""
-    if old not in t:
-        print("WARN onRenderProcessGone block not found")
+    new_body = (
+        "        override fun onRenderProcessGone(webView: WebView, didCrash: Boolean) {\n"
+        "            AppLogger.w(\"ShellActivity\", \"Render process gone (crash=$didCrash)\")\n"
+        "            try {\n"
+        "                com.webtoapp.core.crash.CrashReportHandler.reportWebViewRendererGone(\n"
+        "                    didCrash,\n"
+        "                    \"WebView renderer process gone (GPU/GL/Chromium)\"\n"
+        "                )\n"
+        "            } catch (_: Throwable) {\n"
+        "            }\n"
+        "            updateError(null)\n"
+        "            onWebViewRetired(webView)\n"
+        "        }"
+    )
+    pat = re.compile(
+        r"        override fun onRenderProcessGone\\s*\\(\\s*webView:\\s*WebView\\s*,\\s*didCrash:\\s*Boolean\\s*\\)\\s*\\{.*?^\\s*\\}",
+        re.M | re.S,
+    )
+    m = pat.search(t)
+    if not m:
+        if "onRenderProcessGone" not in t:
+            anchor = "    }\\n}"
+            if anchor in t:
+                t = t.replace(anchor, new_body + "\\n    }\\n}", 1)
+                p.write_text(t)
+                print("webview renderer crash injected (method was missing)")
+                return
+        print("WARN onRenderProcessGone not found")
         return
-    p.write_text(t.replace(old, new, 1))
+    t = pat.sub(new_body, t, count=1)
+    p.write_text(t)
     print("webview renderer crash -> report.txt")
 
 def force_ha(manifest: Path):
@@ -138,25 +148,6 @@ def main():
         raise SystemExit(f"bad tree {ROOT}")
     copy_new_files()
     patch_cmake()
-    # minimal: only crash-related patches required for this build path
-    # (full model/ui/mapper patches still in repo history; keep apply robust)
-    try:
-        from importlib.util import spec_from_loader  # noqa: F401
-    except Exception:
-        pass
-    # Re-run full historical patches if functions exist in extended file; else crash-only
-    for name in (
-        "patch_models", "patch_ui", "patch_mapper", "patch_permissions",
-        "patch_minsdk", "patch_shell_ui_gradle", "patch_webview_activity",
-    ):
-        fn = globals().get(name)
-        if callable(fn):
-            try:
-                fn()
-            except SystemExit as e:
-                print("WARN", name, e)
-            except Exception as e:
-                print("WARN", name, e)
     patch_shell_crash_handler()
     patch_webview_renderer_crash()
     for rel in ("shell/src/main/AndroidManifest.xml", "app/src/main/AndroidManifest.xml"):
