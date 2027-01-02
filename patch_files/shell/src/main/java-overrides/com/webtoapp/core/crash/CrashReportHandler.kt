@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import com.webtoapp.core.corepin.CorePinNative
@@ -23,31 +24,32 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Cheap multi-source crash reporter for exported shell APKs.
  *
- * Sources:
- *  - JVM uncaught exceptions (Kotlin/Java)
- *  - Native signals (SIGSEGV/SIGABRT/SIGBUS/…) via libcr_core_pin
- *  - WebView renderer / GPU process death (onRenderProcessGone)
+ * Sources: JVM uncaught, native signals (libcr_core_pin), WebView renderer death.
+ * Writes Downloads/report.txt (+ filesDir backup). One-shot. No polling.
+ * 30s soft window; hard crashes always report when enabled.
  *
- * Writes Downloads/report.txt (+ backups). One successful write is enough
- * (no thrashing). No polling loops after install.
- *
- * Startup window: first 30s is "armed". After 30s of survival we relax soft
- * (non-crash) paths. Hard crashes (JVM uncaught, native signals, didCrash
- * renderer death) always write regardless of the window.
+ * Hot path cost: zero until a crash/report call. Install is O(1) handler wiring.
  */
 object CrashReportHandler {
     private const val TAG = "WTACrashReport"
     private const val REPORT_NAME = "report.txt"
     private const val STARTUP_WINDOW_MS = 30_000L
 
+    /** Master switch (enableCrashReporting). Default on. */
+    @JvmField @Volatile var enabled: Boolean = true
+
     @Volatile private var installed = false
     @Volatile private var appCtx: Context? = null
-    @Volatile private var installElapsedRealtime = 0L
-    @Volatile private var relaxed = false
+    /** Deadline (elapsedRealtime) after which soft events are ignored. 0 = not armed. */
+    @Volatile private var softDeadlineElapsed = 0L
     private val wroteOnce = AtomicBoolean(false)
 
+    fun setEnabled(value: Boolean) {
+        enabled = value
+    }
+
     fun install(context: Context?) {
-        if (context == null) return
+        if (context == null || installed) return
         try {
             val ctx = try {
                 context.applicationContext ?: context
@@ -55,18 +57,15 @@ object CrashReportHandler {
                 context
             }
             appCtx = ctx
-            if (installed) return
             synchronized(this) {
                 if (installed) return
 
-                installElapsedRealtime = android.os.SystemClock.elapsedRealtime()
-                relaxed = false
+                softDeadlineElapsed = SystemClock.elapsedRealtime() + STARTUP_WINDOW_MS
 
-                // 1) JVM uncaught — always armed (zero cost until crash)
                 val previous = Thread.getDefaultUncaughtExceptionHandler()
                 Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
                     try {
-                        reportJvm(appCtx ?: ctx, thread, throwable)
+                        if (enabled) reportJvm(appCtx ?: ctx, thread, throwable)
                     } catch (_: Throwable) {
                     }
                     try {
@@ -80,50 +79,38 @@ object CrashReportHandler {
                     }
                 }
 
-                // 2) Native signals — install once with absolute paths prepared now
                 try {
                     installNative(ctx)
                 } catch (_: Throwable) {
                 }
 
-                // 3) One-shot 30s timer: after survival, mark relaxed (no polling)
                 try {
                     Handler(Looper.getMainLooper()).postDelayed({
-                        if (!wroteOnce.get()) {
-                            relaxed = true
-                            Log.i(TAG, "startup window closed — soft reporting relaxed")
-                        }
+                        softDeadlineElapsed = 0L
                     }, STARTUP_WINDOW_MS)
                 } catch (_: Throwable) {
                 }
 
                 installed = true
-                Log.e(TAG, "handlers on: JVM + native signals + WebView renderer (30s armed)")
             }
         } catch (_: Throwable) {
         }
     }
 
-    /** True while still inside the 30s startup window (or never installed). */
     private fun inStartupWindow(): Boolean {
-        if (relaxed) return false
-        val start = installElapsedRealtime
-        if (start == 0L) return true
-        return (android.os.SystemClock.elapsedRealtime() - start) < STARTUP_WINDOW_MS
+        val d = softDeadlineElapsed
+        return d != 0L && SystemClock.elapsedRealtime() < d
     }
 
-    /**
-     * WebView / GPU renderer process died.
-     * Always log when didCrash=true. Soft (non-crash) only during 30s window.
-     */
     fun reportWebViewRendererGone(didCrash: Boolean, detail: String? = null) {
+        if (!enabled) return
         if (!didCrash && !inStartupWindow()) return
         if (!didCrash && detail.isNullOrBlank()) return
         val ctx = appCtx ?: return
         try {
             val body = buildHeader(ctx, "WEBVIEW_RENDERER") +
                 "didCrash=$didCrash\n" +
-                (detail?.let { "detail=$it\n" } ?: "") +
+                (if (detail != null) "detail=$detail\n" else "") +
                 "startupWindow=${inStartupWindow()}\n" +
                 "\nWebView render process is gone. " +
                 "Often GPU/GL driver fault, OOM in renderer, or Chromium crash.\n" +
@@ -133,16 +120,17 @@ object CrashReportHandler {
         }
     }
 
-    /** Generic non-fatal / fatal event from anywhere. Soft events skip after 30s. */
     fun reportEvent(kind: String, message: String, throwable: Throwable? = null) {
-        val hard = throwable != null || kind.contains("FATAL", ignoreCase = true) ||
-            kind.contains("NATIVE", ignoreCase = true) || kind.contains("JVM", ignoreCase = true)
+        if (!enabled) return
+        val hard = throwable != null ||
+            kind.indexOf("FATAL", ignoreCase = true) >= 0 ||
+            kind.indexOf("NATIVE", ignoreCase = true) >= 0 ||
+            kind.indexOf("JVM", ignoreCase = true) >= 0
         if (!hard && !inStartupWindow()) return
         val ctx = appCtx ?: return
         try {
-            val sb = StringBuilder()
-            sb.append(buildHeader(ctx, kind))
-            sb.append(message).append('\n')
+            val sb = StringBuilder(512)
+            sb.append(buildHeader(ctx, kind)).append(message).append('\n')
             if (throwable != null) {
                 sb.append('\n').append(stackTraceString(throwable))
             }
@@ -153,16 +141,13 @@ object CrashReportHandler {
     }
 
     private fun installNative(ctx: Context) {
-        val paths = LinkedHashSet<String>()
+        val paths = ArrayList<String>(4)
         try {
             paths.add(File(ctx.filesDir, REPORT_NAME).absolutePath)
         } catch (_: Throwable) {
         }
         try {
             ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let {
-                paths.add(File(it, REPORT_NAME).absolutePath)
-            }
-            ctx.getExternalFilesDir(null)?.let {
                 paths.add(File(it, REPORT_NAME).absolutePath)
             }
         } catch (_: Throwable) {
@@ -173,19 +158,15 @@ object CrashReportHandler {
             }
         } catch (_: Throwable) {
         }
+        if (paths.isEmpty()) return
         try {
-            Environment.getExternalStorageDirectory()?.let { root ->
-                paths.add(File(root, "Download/$REPORT_NAME").absolutePath)
-                paths.add(File(root, "Downloads/$REPORT_NAME").absolutePath)
-            }
+            CorePinNative.installCrashHandler(paths.toTypedArray())
         } catch (_: Throwable) {
         }
-
-        val ok = CorePinNative.installCrashHandler(paths.toTypedArray())
-        Log.e(TAG, "native crash handler installed=$ok paths=${paths.size}")
     }
 
     private fun reportJvm(context: Context, thread: Thread, throwable: Throwable) {
+        if (!enabled) return
         val body = try {
             buildJvmReport(context, thread, throwable)
         } catch (t: Throwable) {
@@ -195,6 +176,7 @@ object CrashReportHandler {
     }
 
     private fun writeAll(context: Context, body: String) {
+        if (!enabled) return
         if (!wroteOnce.compareAndSet(false, true)) {
             try {
                 val f = File(context.filesDir, REPORT_NAME)
@@ -212,48 +194,39 @@ object CrashReportHandler {
         }
 
         tryWriteFile(File(context.filesDir, REPORT_NAME), bytes)
+
+        var visible = false
         try {
-            tryWriteFile(File(context.cacheDir, REPORT_NAME), bytes)
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.let {
+                if (tryWriteFile(File(it, REPORT_NAME), bytes)) visible = true
+            }
         } catch (_: Throwable) {
         }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (!visible && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
-                writeViaMediaStore(context, bytes)
+                if (writeViaMediaStore(context, bytes)) visible = true
             } catch (_: Throwable) {
             }
         }
-
-        try {
-            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.let {
-                tryWriteFile(File(it, REPORT_NAME), bytes)
+        if (!visible) {
+            try {
+                val ext = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                    ?: context.getExternalFilesDir(null)
+                if (ext != null) tryWriteFile(File(ext, REPORT_NAME), bytes)
+            } catch (_: Throwable) {
             }
-        } catch (_: Throwable) {
-        }
-        try {
-            Environment.getExternalStorageDirectory()?.let { root ->
-                tryWriteFile(File(root, "Download/$REPORT_NAME"), bytes)
-                tryWriteFile(File(root, "Downloads/$REPORT_NAME"), bytes)
-            }
-        } catch (_: Throwable) {
-        }
-        try {
-            val ext = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                ?: context.getExternalFilesDir(null)
-            if (ext != null) tryWriteFile(File(ext, REPORT_NAME), bytes)
-        } catch (_: Throwable) {
         }
     }
 
-    private fun tryWriteFile(file: File, bytes: ByteArray) {
-        try {
+    private fun tryWriteFile(file: File, bytes: ByteArray): Boolean {
+        return try {
             file.parentFile?.mkdirs()
             RandomAccessFile(file, "rw").use { raf ->
                 raf.setLength(0)
                 raf.write(bytes)
                 raf.fd.sync()
             }
-            Log.e(TAG, "wrote ${file.absolutePath} (${bytes.size}b)")
+            true
         } catch (_: Throwable) {
             try {
                 FileOutputStream(file).use { out ->
@@ -261,7 +234,9 @@ object CrashReportHandler {
                     out.flush()
                     out.fd.sync()
                 }
+                true
             } catch (_: Throwable) {
+                false
             }
         }
     }
@@ -277,16 +252,15 @@ object CrashReportHandler {
             )
         } catch (_: Throwable) {
         }
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, REPORT_NAME)
-            put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
+        val values = ContentValues(4)
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, REPORT_NAME)
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
         val uri = resolver.insert(collection, values) ?: return false
-        try {
+        return try {
             resolver.openOutputStream(uri, "w")?.use { out ->
                 out.write(bytes)
                 out.flush()
@@ -296,14 +270,13 @@ object CrashReportHandler {
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
             }
-            Log.e(TAG, "MediaStore Downloads/$REPORT_NAME ok")
-            return true
+            true
         } catch (_: Throwable) {
             try {
                 resolver.delete(uri, null, null)
             } catch (_: Throwable) {
             }
-            return false
+            false
         }
     }
 
@@ -311,7 +284,7 @@ object CrashReportHandler {
         val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
-        val sb = StringBuilder(1024)
+        val sb = StringBuilder(384)
         sb.append("=== WebToApp Exported APK Crash Report ===\n")
         sb.append("File: report.txt\n")
         sb.append("Kind: ").append(kind).append('\n')
@@ -319,7 +292,10 @@ object CrashReportHandler {
         try {
             val pkg = context.packageName
             val pi = if (Build.VERSION.SDK_INT >= 33) {
-                context.packageManager.getPackageInfo(pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+                context.packageManager.getPackageInfo(
+                    pkg,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
             } else {
                 @Suppress("DEPRECATION")
                 context.packageManager.getPackageInfo(pkg, 0)
@@ -341,7 +317,7 @@ object CrashReportHandler {
     }
 
     private fun buildJvmReport(context: Context, thread: Thread, throwable: Throwable): String {
-        val sb = StringBuilder(8192)
+        val sb = StringBuilder(2048)
         sb.append(buildHeader(context, "JVM_UNCAUGHT"))
         sb.append("Thread: ").append(thread.name)
             .append(" (id=").append(thread.id).append(")\n\n")
@@ -363,7 +339,7 @@ object CrashReportHandler {
 
     private fun stackTraceString(t: Throwable): String {
         return try {
-            val sw = StringWriter()
+            val sw = StringWriter(512)
             t.printStackTrace(PrintWriter(sw))
             sw.toString()
         } catch (_: Throwable) {
