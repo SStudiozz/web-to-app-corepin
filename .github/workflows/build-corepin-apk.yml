@@ -27,7 +27,12 @@ jobs:
           git clone --depth 1 --branch v3.1.1 https://github.com/shiaho777/web-to-app.git upstream
 
       - name: Apply core-pin patch
-        run: python3 scripts/apply_core_pin.py upstream
+        run: |
+          python3 scripts/apply_core_pin.py upstream
+          echo "--- verify crash handler present ---"
+          test -f upstream/shell/src/main/java-overrides/com/webtoapp/core/crash/CrashReportHandler.kt
+          grep -n "CrashReportHandler" upstream/shell/src/main/java-overrides/com/webtoapp/WebToAppApplication.kt
+          grep -n "attachBaseContext" upstream/shell/src/main/java-overrides/com/webtoapp/WebToAppApplication.kt
 
       - name: Prepare Java
         uses: actions/setup-java@v4
@@ -52,22 +57,34 @@ jobs:
             "cmake;3.22.1" \
             "ndk;28.2.13676358"
 
-      - name: Build standardRelease APK
+      - name: Clean + build standardRelease APK (forces shell template rebuild)
         working-directory: upstream
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon --no-configuration-cache \
+          # CRITICAL: previous run left shell UP-TO-DATE from cache without crash handler.
+          # Clean shell + app so webview_shell.apk asset is regenerated with the handler.
+          ./gradlew --no-daemon --no-configuration-cache --no-build-cache \
             -Dkotlin.compiler.execution.strategy=in-process \
             -PallowDebugSignedRelease=true \
+            :shell:clean :app:clean \
+            :shell:assembleRelease \
             :app:assembleStandardRelease
 
-      - name: Build shellRelease APK
+      - name: Verify crash handler in shell APK dex
         working-directory: upstream
         run: |
-          ./gradlew --no-daemon --no-configuration-cache \
-            -Dkotlin.compiler.execution.strategy=in-process \
-            -PallowDebugSignedRelease=true \
-            :shell:assembleRelease
+          set -e
+          APK=$(ls shell/build/outputs/apk/release/*.apk | head -1)
+          echo "Checking $APK"
+          mkdir -p /tmp/apkcheck
+          unzip -o -q "$APK" classes*.dex -d /tmp/apkcheck
+          # strings search for class name remnant
+          if strings /tmp/apkcheck/classes*.dex | grep -q "CrashReportHandler"; then
+            echo "OK: CrashReportHandler found in dex"
+          else
+            echo "FAIL: CrashReportHandler NOT in shell dex — aborting"
+            exit 1
+          fi
 
       - name: Upload APKs
         uses: actions/upload-artifact@v4

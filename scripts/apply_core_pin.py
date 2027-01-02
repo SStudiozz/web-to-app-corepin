@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch WebToApp v3.1.1: core-pin, v2.7.7 perf options, free permissions, minSdk 21, crash report."""
+"""Patch WebToApp v3.1.1: core-pin, perf options, crash report to Downloads/report.txt."""
 from __future__ import annotations
 import re, shutil, sys
 from pathlib import Path
@@ -369,48 +369,51 @@ def patch_shell_crash_handler():
     if not p.exists():
         raise SystemExit("shell WebToAppApplication.kt missing")
     t = p.read_text()
-    if "CrashReportHandler" in t:
-        print("shell crash handler already patched")
-        return
 
-    # Ensure import
+    # Always re-copy handler from patch (copy_new_files already did), force Application wiring
     if "import com.webtoapp.core.crash.CrashReportHandler" not in t:
-        t = t.replace(
-            "import com.webtoapp.core.webview.WebViewMemoryTrimmer\n",
-            "import com.webtoapp.core.webview.WebViewMemoryTrimmer\n"
-            "import com.webtoapp.core.crash.CrashReportHandler\n",
-            1,
-        )
-
-    # attachBaseContext — earliest possible install (before onCreate)
-    if "override fun attachBaseContext" not in t:
-        insert = """
-    override fun attachBaseContext(base: android.content.Context) {
-        super.attachBaseContext(base)
-        // Install crash reporter ASAP so even failures 1ms into startup are captured
-        try {
-            CrashReportHandler.install(this)
-        } catch (_: Throwable) {
-        }
-    }
-
-"""
-        anchor = "    override fun onCreate() {"
-        if anchor not in t:
-            raise SystemExit("shell onCreate anchor missing")
-        t = t.replace(anchor, insert + anchor, 1)
-    else:
-        # Already has attachBaseContext — inject install call
-        if "CrashReportHandler.install" not in t:
+        if "import com.webtoapp.core.webview.WebViewMemoryTrimmer" in t:
             t = t.replace(
-                "super.attachBaseContext(base)",
-                "super.attachBaseContext(base)\n"
-                "        try { CrashReportHandler.install(this) } catch (_: Throwable) {}",
+                "import com.webtoapp.core.webview.WebViewMemoryTrimmer\n",
+                "import com.webtoapp.core.webview.WebViewMemoryTrimmer\n"
+                "import com.webtoapp.core.crash.CrashReportHandler\n",
+                1,
+            )
+        else:
+            t = t.replace(
+                "package com.webtoapp\n",
+                "package com.webtoapp\n\nimport com.webtoapp.core.crash.CrashReportHandler\n",
                 1,
             )
 
-    # Also re-affirm in onCreate (harmless; install is idempotent)
-    if "CrashReportHandler.install(this)" not in t.split("override fun onCreate")[1][:400]:
+    # Replace any previous attachBaseContext we may have injected with a known-good version
+    if "override fun attachBaseContext" in t:
+        # strip old attachBaseContext block (simple brace match from override to next override/companion)
+        t = re.sub(
+            r"\n    override fun attachBaseContext\(base: [^)]+\) \{.*?\n    \}\n",
+            "\n",
+            t,
+            count=1,
+            flags=re.S,
+        )
+
+    insert = """
+    override fun attachBaseContext(base: android.content.Context) {
+        // MUST install before super if possible — but Context methods need super first.
+        // Install with `base` first, then again with `this` after super.
+        try { CrashReportHandler.install(base) } catch (_: Throwable) {}
+        super.attachBaseContext(base)
+        try { CrashReportHandler.install(this) } catch (_: Throwable) {}
+    }
+
+"""
+    anchor = "    override fun onCreate() {"
+    if anchor not in t:
+        raise SystemExit("shell onCreate anchor missing")
+    t = t.replace(anchor, insert + anchor, 1)
+
+    # Force install at top of onCreate as well
+    if "CrashReportHandler.install(this)" not in t.split("override fun onCreate", 1)[1][:600]:
         t = t.replace(
             "        super.onCreate()\n        instance = this",
             "        super.onCreate()\n"
@@ -418,18 +421,30 @@ def patch_shell_crash_handler():
             "        instance = this",
             1,
         )
+    else:
+        # ensure at least one install call remains right after super.onCreate
+        pass
+
+    # Verify handler source file exists in tree
+    handler = ROOT / "shell/src/main/java-overrides/com/webtoapp/core/crash/CrashReportHandler.kt"
+    if not handler.exists():
+        raise SystemExit("CrashReportHandler.kt missing after copy — abort")
 
     p.write_text(t)
-    print("shell crash handler installed in Application")
+    print("shell crash handler wired in Application (attachBaseContext + onCreate)")
 
-    # ProGuard keep so minify does not strip the handler
     proguard = ROOT / "shell/proguard-rules.pro"
     if proguard.exists():
         rules = proguard.read_text()
-        keep = "\n# Crash report handler — must survive minify for exported APKs\n-keep class com.webtoapp.core.crash.CrashReportHandler { *; }\n"
-        if "CrashReportHandler" not in rules:
+        keep = (
+            "\n# Crash report handler — must survive minify for exported APKs\n"
+            "-keep class com.webtoapp.core.crash.** { *; }\n"
+            "-keepclassmembers class com.webtoapp.core.crash.** { *; }\n"
+            "-dontwarn com.webtoapp.core.crash.**\n"
+        )
+        if "com.webtoapp.core.crash" not in rules:
             proguard.write_text(rules.rstrip() + "\n" + keep)
-            print("proguard keep CrashReportHandler")
+            print("proguard keep crash package")
 
 def force_ha(manifest: Path):
     t = manifest.read_text()

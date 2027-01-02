@@ -9,6 +9,7 @@ import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
+import java.io.RandomAccessFile
 import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -16,154 +17,206 @@ import java.util.Locale
 import java.util.TimeZone
 
 /**
- * Zero-overhead uncaught exception handler for exported shell APKs.
- * Install once at process start; does nothing until a crash happens.
- * On crash, writes a full report.txt to public Downloads (and app-local backup).
+ * Uncaught exception handler for exported shell APKs.
+ * Install as early as possible. On crash writes report.txt to Downloads + backups.
+ * Intentionally minimal and defensive — never throws out of the handler path.
  */
 object CrashReportHandler {
-    private const val TAG = "CrashReport"
+    private const val TAG = "WTACrashReport"
     private const val REPORT_NAME = "report.txt"
-    @Volatile private var installed = false
 
-    fun install(appContext: Context) {
-        if (installed) return
-        synchronized(this) {
+    @Volatile private var installed = false
+    @Volatile private var appCtx: Context? = null
+
+    /** Call with Application (or base context). Safe to call multiple times. */
+    fun install(context: Context?) {
+        if (context == null) return
+        try {
+            // Prefer the Application instance itself; applicationContext can be null in attachBaseContext
+            val ctx = try {
+                context.applicationContext ?: context
+            } catch (_: Throwable) {
+                context
+            }
+            appCtx = ctx
             if (installed) return
-            val ctx = appContext.applicationContext
-            val previous = Thread.getDefaultUncaughtExceptionHandler()
-            Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-                try {
-                    writeReport(ctx, thread, throwable)
-                } catch (t: Throwable) {
+            synchronized(this) {
+                if (installed) return
+                val previous = Thread.getDefaultUncaughtExceptionHandler()
+                Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
                     try {
-                        Log.e(TAG, "Failed to write crash report", t)
+                        val c = appCtx ?: ctx
+                        writeReport(c, thread, throwable)
                     } catch (_: Throwable) {
+                        // never throw from crash path
                     }
-                } finally {
                     try {
                         previous?.uncaughtException(thread, throwable)
                     } catch (_: Throwable) {
                         try {
-                            // Last resort: kill process so system still records the crash
                             android.os.Process.killProcess(android.os.Process.myPid())
-                            System.exit(10)
+                            kotlin.system.exitProcess(10)
                         } catch (_: Throwable) {
                         }
                     }
                 }
+                installed = true
+                try {
+                    Log.e(TAG, "handler installed — will write Downloads/$REPORT_NAME on crash")
+                } catch (_: Throwable) {
+                }
             }
-            installed = true
-            Log.i(TAG, "Crash report handler installed (Downloads/$REPORT_NAME on failure)")
+        } catch (_: Throwable) {
         }
     }
 
     private fun writeReport(context: Context, thread: Thread, throwable: Throwable) {
-        val body = buildReport(context, thread, throwable)
-        val bytes = body.toByteArray(Charsets.UTF_8)
-
-        // 1) Always write app-private backup first (most reliable, no permission)
-        try {
-            val privateFile = File(context.filesDir, REPORT_NAME)
-            FileOutputStream(privateFile).use { out ->
-                out.write(bytes)
-                out.flush()
-                out.fd.sync()
-            }
-            Log.e(TAG, "Crash report written to ${privateFile.absolutePath}")
+        val body = try {
+            buildReport(context, thread, throwable)
         } catch (t: Throwable) {
-            Log.e(TAG, "Private report write failed", t)
+            "CRASH REPORT BUILD FAILED\n${t.message}\n${throwable}\n"
+        }
+        val bytes = try {
+            body.toByteArray(Charsets.UTF_8)
+        } catch (_: Throwable) {
+            body.toByteArray()
         }
 
-        // 2) Public Downloads via MediaStore (API 29+) — no runtime permission needed
-        var publicOk = false
+        // Write EVERY candidate path — do not stop at first success.
+        // User asked specifically for Downloads/report.txt; private backups are insurance.
+
+        // A) App-private files (always allowed)
+        tryWriteFile(File(context.filesDir, REPORT_NAME), bytes)
+        try {
+            tryWriteFile(File(context.cacheDir, REPORT_NAME), bytes)
+        } catch (_: Throwable) {
+        }
+
+        // B) MediaStore Downloads (API 29+) — no runtime permission for app-owned inserts
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
-                publicOk = writeViaMediaStore(context, bytes)
+                writeViaMediaStore(context, bytes)
             } catch (t: Throwable) {
-                Log.e(TAG, "MediaStore Downloads write failed", t)
+                try {
+                    Log.e(TAG, "MediaStore failed", t)
+                } catch (_: Throwable) {
+                }
             }
         }
 
-        // 3) Legacy public Downloads path (works when WRITE_EXTERNAL_STORAGE is granted / pre-Q)
-        if (!publicOk) {
-            try {
-                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                if (dir != null) {
-                    if (!dir.exists()) dir.mkdirs()
-                    val file = File(dir, REPORT_NAME)
-                    FileOutputStream(file).use { out ->
-                        out.write(bytes)
-                        out.flush()
-                        out.fd.sync()
-                    }
-                    publicOk = true
-                    Log.e(TAG, "Crash report written to ${file.absolutePath}")
-                }
-            } catch (t: Throwable) {
-                Log.e(TAG, "Legacy Downloads write failed", t)
+        // C) Legacy public Downloads + /sdcard/Download
+        val publicCandidates = ArrayList<File>(4)
+        try {
+            val d = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            if (d != null) publicCandidates.add(File(d, REPORT_NAME))
+        } catch (_: Throwable) {
+        }
+        try {
+            val root = Environment.getExternalStorageDirectory()
+            if (root != null) {
+                publicCandidates.add(File(root, "Download/$REPORT_NAME"))
+                publicCandidates.add(File(root, "Downloads/$REPORT_NAME"))
             }
+        } catch (_: Throwable) {
+        }
+        for (f in publicCandidates) {
+            tryWriteFile(f, bytes)
         }
 
-        // 4) App external files Downloads-style fallback
-        if (!publicOk) {
+        // D) App-specific external
+        try {
+            val ext = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: context.getExternalFilesDir(null)
+            if (ext != null) tryWriteFile(File(ext, REPORT_NAME), bytes)
+        } catch (_: Throwable) {
+        }
+
+        try {
+            Log.e(TAG, "crash report write pass finished")
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun tryWriteFile(file: File, bytes: ByteArray) {
+        try {
+            val parent = file.parentFile
+            if (parent != null && !parent.exists()) parent.mkdirs()
+            // RandomAccessFile + fd.sync is more reliable mid-crash than streams alone
+            RandomAccessFile(file, "rw").use { raf ->
+                raf.setLength(0)
+                raf.write(bytes)
+                raf.fd.sync()
+            }
             try {
-                val ext = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
-                    ?: context.getExternalFilesDir(null)
-                if (ext != null) {
-                    if (!ext.exists()) ext.mkdirs()
-                    val file = File(ext, REPORT_NAME)
-                    FileOutputStream(file).use { out ->
-                        out.write(bytes)
-                        out.flush()
-                        out.fd.sync()
-                    }
-                    Log.e(TAG, "Crash report written to ${file.absolutePath}")
+                Log.e(TAG, "wrote ${file.absolutePath} (${bytes.size} bytes)")
+            } catch (_: Throwable) {
+            }
+        } catch (t: Throwable) {
+            try {
+                // second attempt with plain FOS
+                FileOutputStream(file).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                    out.fd.sync()
                 }
-            } catch (t: Throwable) {
-                Log.e(TAG, "External files report write failed", t)
+                Log.e(TAG, "wrote(fos) ${file.absolutePath}")
+            } catch (t2: Throwable) {
+                try {
+                    Log.e(TAG, "write failed ${file.absolutePath}: ${t2.message}")
+                } catch (_: Throwable) {
+                }
             }
         }
     }
 
     private fun writeViaMediaStore(context: Context, bytes: ByteArray): Boolean {
         val resolver = context.contentResolver
-
-        // Remove any previous report.txt in Downloads so the name stays exact
         try {
             val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            resolver.delete(
-                collection,
-                "${MediaStore.Downloads.DISPLAY_NAME}=?",
-                arrayOf(REPORT_NAME)
-            )
-        } catch (_: Throwable) {
-        }
-
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, REPORT_NAME)
-            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
-            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-            put(MediaStore.Downloads.IS_PENDING, 1)
-        }
-
-        val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        val uri = resolver.insert(collection, values) ?: return false
-        try {
-            resolver.openOutputStream(uri, "w")?.use { out ->
-                out.write(bytes)
-                out.flush()
-            } ?: return false
-            values.clear()
-            values.put(MediaStore.Downloads.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
-            Log.e(TAG, "Crash report written to Downloads/$REPORT_NAME via MediaStore ($uri)")
-            return true
-        } catch (t: Throwable) {
+            // delete prior report.txt so name stays exact
             try {
-                resolver.delete(uri, null, null)
+                resolver.delete(
+                    collection,
+                    "${MediaStore.MediaColumns.DISPLAY_NAME}=?",
+                    arrayOf(REPORT_NAME)
+                )
             } catch (_: Throwable) {
             }
-            throw t
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, REPORT_NAME)
+                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                }
+            }
+            val uri = resolver.insert(collection, values) ?: return false
+            try {
+                resolver.openOutputStream(uri, "w")?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: run {
+                    resolver.delete(uri, null, null)
+                    return false
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    values.clear()
+                    values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                }
+                Log.e(TAG, "MediaStore Downloads/$REPORT_NAME ok uri=$uri")
+                return true
+            } catch (t: Throwable) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (_: Throwable) {
+                }
+                throw t
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "MediaStore path failed", t)
+            return false
         }
     }
 
@@ -172,16 +225,13 @@ object CrashReportHandler {
         val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
             timeZone = TimeZone.getTimeZone("UTC")
         }
+        sb.append("=== WebToApp Exported APK Crash Report ===\n")
+        sb.append("File: report.txt\n")
+        sb.append("Time (UTC): ").append(iso.format(Date())).append('\n').append('\n')
 
-        sb.appendLine("=== WebToApp Exported APK Crash Report ===")
-        sb.appendLine("File: report.txt")
-        sb.appendLine("Time (UTC): ${iso.format(Date())}")
-        sb.appendLine()
-
-        // App / package
         try {
-            val pm = context.packageManager
             val pkg = context.packageName
+            val pm = context.packageManager
             val pi = if (Build.VERSION.SDK_INT >= 33) {
                 pm.getPackageInfo(pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0))
             } else {
@@ -193,91 +243,83 @@ object CrashReportHandler {
                 @Suppress("DEPRECATION")
                 pi.versionCode.toLong()
             }
-            sb.appendLine("Package: $pkg")
-            sb.appendLine("Version: $versionName ($versionCode)")
+            sb.append("Package: ").append(pkg).append('\n')
+            sb.append("Version: ").append(versionName).append(" (").append(versionCode).append(")\n")
         } catch (t: Throwable) {
-            sb.appendLine("Package: ${context.packageName} (info unavailable: ${t.message})")
+            sb.append("Package: ").append(context.packageName)
+                .append(" (info unavailable: ").append(t.message).append(")\n")
         }
 
-        // Process / thread
         try {
             val processName = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 android.app.Application.getProcessName()
-            } else {
-                "?"
-            }
-            sb.appendLine("Process: $processName (pid=${android.os.Process.myPid()})")
+            } else "?"
+            sb.append("Process: ").append(processName)
+                .append(" (pid=").append(android.os.Process.myPid()).append(")\n")
         } catch (_: Throwable) {
-            sb.appendLine("Process: pid=${android.os.Process.myPid()}")
+            sb.append("Process: pid=").append(android.os.Process.myPid()).append('\n')
         }
-        sb.appendLine("Thread: ${thread.name} (id=${thread.id}, state=${thread.state})")
-        sb.appendLine()
+        sb.append("Thread: ").append(thread.name)
+            .append(" (id=").append(thread.id)
+            .append(", state=").append(thread.state).append(")\n\n")
 
-        // Device
-        sb.appendLine("--- Device ---")
-        sb.appendLine("Manufacturer: ${Build.MANUFACTURER}")
-        sb.appendLine("Brand: ${Build.BRAND}")
-        sb.appendLine("Model: ${Build.MODEL}")
-        sb.appendLine("Device: ${Build.DEVICE}")
-        sb.appendLine("Product: ${Build.PRODUCT}")
-        sb.appendLine("Hardware: ${Build.HARDWARE}")
-        sb.appendLine("Board: ${Build.BOARD}")
-        sb.appendLine("Android: ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
-        sb.appendLine("Incremental: ${Build.VERSION.INCREMENTAL}")
-        sb.appendLine("Supported ABIs: ${Build.SUPPORTED_ABIS.joinToString()}")
-        sb.appendLine()
+        sb.append("--- Device ---\n")
+        sb.append("Manufacturer: ").append(Build.MANUFACTURER).append('\n')
+        sb.append("Brand: ").append(Build.BRAND).append('\n')
+        sb.append("Model: ").append(Build.MODEL).append('\n')
+        sb.append("Device: ").append(Build.DEVICE).append('\n')
+        sb.append("Product: ").append(Build.PRODUCT).append('\n')
+        sb.append("Hardware: ").append(Build.HARDWARE).append('\n')
+        sb.append("Android: ").append(Build.VERSION.RELEASE)
+            .append(" (SDK ").append(Build.VERSION.SDK_INT).append(")\n")
+        sb.append("ABIs: ").append(Build.SUPPORTED_ABIS.joinToString()).append("\n\n")
 
-        // Memory snapshot
         try {
             val rt = Runtime.getRuntime()
-            val used = (rt.totalMemory() - rt.freeMemory()) / 1024
-            val total = rt.totalMemory() / 1024
-            val max = rt.maxMemory() / 1024
-            sb.appendLine("--- Memory (KB) ---")
-            sb.appendLine("Used: $used  Total: $total  Max: $max")
-            sb.appendLine()
+            sb.append("--- Memory (KB) ---\n")
+            sb.append("Used: ").append((rt.totalMemory() - rt.freeMemory()) / 1024)
+            sb.append("  Total: ").append(rt.totalMemory() / 1024)
+            sb.append("  Max: ").append(rt.maxMemory() / 1024).append("\n\n")
         } catch (_: Throwable) {
         }
 
-        // Full exception chain
-        sb.appendLine("--- Exception ---")
-        sb.appendLine(throwable.javaClass.name + ": " + (throwable.message ?: ""))
-        sb.appendLine()
-        sb.appendLine(stackTraceString(throwable))
+        sb.append("--- Exception ---\n")
+        sb.append(throwable.javaClass.name).append(": ").append(throwable.message ?: "").append("\n\n")
+        sb.append(stackTraceString(throwable))
 
         var cause = throwable.cause
         var depth = 0
         while (cause != null && depth < 8) {
-            sb.appendLine()
-            sb.appendLine("--- Caused by (${depth + 1}) ---")
-            sb.appendLine(cause.javaClass.name + ": " + (cause.message ?: ""))
-            sb.appendLine(stackTraceString(cause))
+            sb.append("\n--- Caused by (").append(depth + 1).append(") ---\n")
+            sb.append(cause.javaClass.name).append(": ").append(cause.message ?: "").append('\n')
+            sb.append(stackTraceString(cause))
             cause = cause.cause
             depth++
         }
 
-        // Suppressed
         try {
             val suppressed = throwable.suppressed
             if (suppressed.isNotEmpty()) {
-                sb.appendLine()
-                sb.appendLine("--- Suppressed ---")
+                sb.append("\n--- Suppressed ---\n")
                 for (s in suppressed) {
-                    sb.appendLine(s.javaClass.name + ": " + (s.message ?: ""))
-                    sb.appendLine(stackTraceString(s))
+                    sb.append(s.javaClass.name).append(": ").append(s.message ?: "").append('\n')
+                    sb.append(stackTraceString(s))
                 }
             }
         } catch (_: Throwable) {
         }
 
-        sb.appendLine()
-        sb.appendLine("=== End of report ===")
+        sb.append("\n=== End of report ===\n")
         return sb.toString()
     }
 
     private fun stackTraceString(t: Throwable): String {
-        val sw = StringWriter()
-        t.printStackTrace(PrintWriter(sw))
-        return sw.toString()
+        return try {
+            val sw = StringWriter()
+            t.printStackTrace(PrintWriter(sw))
+            sw.toString()
+        } catch (_: Throwable) {
+            t.toString()
+        }
     }
 }
