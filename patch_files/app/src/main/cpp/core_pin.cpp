@@ -6,11 +6,10 @@
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <ucontext.h>
 #include <dlfcn.h>
+#include <unwind.h>
 #include <cstdio>
 #include <cstring>
-#include <ctime>
 #include <string>
 #include <vector>
 #include <fstream>
@@ -119,7 +118,6 @@ static const char* sig_name(int sig) {
     }
 }
 
-/** Async-signal-safe write of a C string to fd */
 static void swrite(int fd, const char* s) {
     if (fd < 0 || !s) return;
     size_t n = 0;
@@ -155,7 +153,6 @@ static void swrite_hex(int fd, unsigned long long v) {
         buf[15 - i] = (char)(nibble < 10 ? '0' + nibble : 'a' + (nibble - 10));
     }
     buf[16] = '\0';
-    // skip leading zeros but keep at least one
     const char* p = buf;
     while (*p == '0' && *(p + 1)) p++;
     swrite(fd, p);
@@ -193,10 +190,6 @@ static _Unwind_Reason_Code bt_cb(struct _Unwind_Context* ctx, void* arg) {
     return _URC_NO_REASON;
 }
 
-// Minimal unwind without linking libunwind — use GCC builtins
-// Android NDK provides _Unwind_Backtrace in the C++ runtime.
-#include <unwind.h>
-
 static void dump_backtrace(int fd) {
     swrite(fd, "--- Native backtrace ---\n");
     BtState st{fd, 0};
@@ -205,17 +198,15 @@ static void dump_backtrace(int fd) {
 }
 
 static void write_native_report(int sig, siginfo_t* info) {
-    // Try each preconfigured path
     for (int i = 0; i < g_path_count; i++) {
         const char* path = g_paths[i];
         if (!path[0]) continue;
-        // O_TRUNC so we overwrite previous report.txt
         int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
         if (fd < 0) continue;
 
         swrite(fd, "=== WebToApp Exported APK Crash Report (NATIVE) ===\n");
         swrite(fd, "File: report.txt\n");
-        swrite(fd, "Type: native signal\n");
+        swrite(fd, "Kind: NATIVE_SIGNAL\n");
         swrite(fd, "Signal: ");
         swrite(fd, sig_name(sig));
         swrite(fd, " (");
@@ -233,9 +224,7 @@ static void write_native_report(int sig, siginfo_t* info) {
         swrite(fd, "  tid: ");
         swrite_num(fd, current_tid());
         swrite(fd, "\n\n");
-
         dump_backtrace(fd);
-
         swrite(fd, "\n=== End of native report ===\n");
         fsync(fd);
         close(fd);
@@ -243,26 +232,20 @@ static void write_native_report(int sig, siginfo_t* info) {
 }
 
 static void native_signal_handler(int sig, siginfo_t* info, void* uctx) {
-    // Prevent re-entrancy
     int expected = 0;
     if (!g_in_handler.compare_exchange_strong(expected, 1)) {
         _exit(128 + sig);
     }
-
     write_native_report(sig, info);
-
-    // Chain to previous handler if any (restores default / debugger)
     if (sig >= 0 && sig < 32) {
         struct sigaction* prev = &g_prev[sig];
         if (prev->sa_flags & SA_SIGINFO) {
             if (prev->sa_sigaction && prev->sa_sigaction != native_signal_handler) {
                 prev->sa_sigaction(sig, info, uctx);
             }
-        } else if (prev->sa_handler && prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN
-                   && reinterpret_cast<void*>(prev->sa_handler) != reinterpret_cast<void*>(native_signal_handler)) {
+        } else if (prev->sa_handler && prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN) {
             prev->sa_handler(sig);
         } else {
-            // restore default and re-raise
             signal(sig, SIG_DFL);
             raise(sig);
         }
@@ -276,7 +259,6 @@ static void install_one(int sig) {
     sigemptyset(&sa.sa_mask);
     sa.sa_sigaction = native_signal_handler;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
-    // Block other crash signals while handling
     sigaddset(&sa.sa_mask, SIGSEGV);
     sigaddset(&sa.sa_mask, SIGABRT);
     sigaddset(&sa.sa_mask, SIGBUS);
@@ -303,13 +285,10 @@ Java_com_webtoapp_core_corepin_CorePinNative_nativeInstallCrashHandler(
             if (utf) {
                 std::strncpy(g_paths[g_path_count], utf, kPathLen - 1);
                 g_paths[g_path_count][kPathLen - 1] = '\0';
-                // Ensure parent dir exists (not signal-safe later, so do it now)
                 std::string p(g_paths[g_path_count]);
                 auto slash = p.find_last_of('/');
                 if (slash != std::string::npos) {
-                    std::string dir = p.substr(0, slash);
-                    // recursive-ish mkdir for one level parents
-                    mkdir(dir.c_str(), 0777);
+                    mkdir(p.substr(0, slash).c_str(), 0777);
                 }
                 g_path_count++;
                 env->ReleaseStringUTFChars(jstr, utf);
@@ -317,14 +296,11 @@ Java_com_webtoapp_core_corepin_CorePinNative_nativeInstallCrashHandler(
             env->DeleteLocalRef(jstr);
         }
     }
-
     if (g_path_count == 0) {
-        // Fallback private-ish paths
         std::strncpy(g_paths[0], "/data/local/tmp/report.txt", kPathLen - 1);
         g_path_count = 1;
     }
 
-    // Alternate signal stack so we can handle stack overflow-ish cases better
     static char stack_buf[SIGSTKSZ * 2];
     stack_t ss;
     ss.ss_sp = stack_buf;
@@ -340,9 +316,6 @@ Java_com_webtoapp_core_corepin_CorePinNative_nativeInstallCrashHandler(
     install_one(SIGTRAP);
 
     ALOGE("native crash handler installed, %d paths", g_path_count);
-    for (int i = 0; i < g_path_count; i++) {
-        ALOGE("  report path[%d]=%s", i, g_paths[i]);
-    }
     return JNI_TRUE;
 }
 
